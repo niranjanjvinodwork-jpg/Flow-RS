@@ -18,7 +18,7 @@ use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, RefreshKind, System};
 // Flow Launcher Fluent Dark palette (opaque matte shell = clean AMD Vega rendering)
 const SHELL_BG: Color32 = Color32::from_rgb(27, 32, 41);          // #1B2029
 const OUTER_SEAM: Color32 = Color32::from_rgb(54, 64, 82);        // subtle border
-const DIVIDER: Color32 = Color32::from_rgba_unmultiplied(160, 185, 220, 26);
+const DIVIDER: Color32 = Color32::from_rgb(44, 52, 66);
 const ROW_ACTIVE_BG: Color32 = Color32::from_rgb(36, 48, 68);     // #243044
 const ROW_HOVER_BG: Color32 = Color32::from_rgb(32, 41, 56);
 const CARD_BG: Color32 = Color32::from_rgb(33, 40, 52);
