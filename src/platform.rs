@@ -268,11 +268,71 @@ pub fn run_system_cmd(cmd: &str) {
 pub fn run_system_cmd(_cmd: &str) {}
 
 #[cfg(windows)]
-pub fn is_window_visible(title: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+static FLOW_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+unsafe extern "system" fn enum_find_own_window(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::BOOL {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid != GetCurrentProcessId() {
+        return 1; // keep searching
+    }
+    let mut buf = [0u16; 64];
+    let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if len > 0 {
+        let title = String::from_utf16_lossy(&buf[..len as usize]);
+        if title == "FlowRS" {
+            let out = lparam as *mut isize;
+            *out = hwnd as isize;
+            return 0; // found exact own FlowRS window
+        }
+    }
+    1
+}
+
+#[cfg(windows)]
+fn resolve_own_hwnd(_title: &str) -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindow};
     unsafe {
-        let wtitle = to_wide_null(title);
-        let hwnd = FindWindowW(std::ptr::null(), wtitle.as_ptr());
+        let cached = FLOW_HWND.load(Ordering::SeqCst);
+        if cached != 0 {
+            let h = cached as windows_sys::Win32::Foundation::HWND;
+            if IsWindow(h) != 0 {
+                return h;
+            }
+        }
+        let mut found: isize = 0;
+        EnumWindows(
+            Some(enum_find_own_window),
+            (&mut found as *mut isize) as windows_sys::Win32::Foundation::LPARAM,
+        );
+        if found != 0 {
+            FLOW_HWND.store(found, Ordering::SeqCst);
+        }
+        found as windows_sys::Win32::Foundation::HWND
+    }
+}
+
+#[cfg(windows)]
+pub fn cache_own_hwnd(title: &str) -> bool {
+    !resolve_own_hwnd(title).is_null()
+}
+
+#[cfg(not(windows))]
+pub fn cache_own_hwnd(_title: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn is_window_visible(title: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    unsafe {
+        let hwnd = resolve_own_hwnd(title);
         !hwnd.is_null() && IsWindowVisible(hwnd) != 0
     }
 }
@@ -284,10 +344,9 @@ pub fn is_window_visible(_title: &str) -> bool {
 
 #[cfg(windows)]
 pub fn hide_window(title: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
     unsafe {
-        let wtitle = to_wide_null(title);
-        let hwnd = FindWindowW(std::ptr::null(), wtitle.as_ptr());
+        let hwnd = resolve_own_hwnd(title);
         if !hwnd.is_null() {
             ShowWindow(hwnd, SW_HIDE);
             true
@@ -305,12 +364,11 @@ pub fn hide_window(_title: &str) -> bool {
 #[cfg(windows)]
 pub fn bring_to_front(title: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, FindWindowW, SetForegroundWindow, SetWindowPos, ShowWindow,
+        BringWindowToTop, SetForegroundWindow, SetWindowPos, ShowWindow,
         HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
     };
     unsafe {
-        let wtitle = to_wide_null(title);
-        let hwnd = FindWindowW(std::ptr::null(), wtitle.as_ptr());
+        let hwnd = resolve_own_hwnd(title);
         if !hwnd.is_null() {
             ShowWindow(hwnd, SW_SHOW);
             ShowWindow(hwnd, SW_RESTORE);
@@ -333,8 +391,7 @@ pub fn bring_to_front(title: &str) {
 pub fn bring_to_front(_title: &str) {}
 
 /// Background thread polling the global hotkey via GetAsyncKeyState.
-/// Calls Win32 ShowWindow/SW_HIDE directly so the window ALWAYS opens even when
-/// eframe/winit pauses update() for a hidden window.
+/// Uses PID-verified EnumWindows HWND so it never targets a browser tab or Explorer folder.
 /// hotkey_action: 0 = idle, 1 = just shown, 2 = just hidden.
 #[cfg(windows)]
 pub fn spawn_global_hotkey(

@@ -239,8 +239,8 @@ impl FlowApp {
                 icon: IconKind::Play,
                 icon_color: ACCENT_RED,
                 title: "YouTube / Kick".to_string(),
-                subtitle: "Search videos, channels, and livestreams".to_string(),
-                hint: "yt".to_string(),
+                subtitle: "Type yt <query>, k <stream>, or kick <channel>".to_string(),
+                hint: "yt / k".to_string(),
                 bar_frac: None,
                 action: Action::OpenUrl("https://www.youtube.com".to_string()),
                 hide_key: None,
@@ -440,6 +440,18 @@ impl FlowApp {
                     "https://www.youtube.com/results?search_query={}",
                     encoded
                 )),
+                hide_key: None,
+            });
+        }
+        if low == "k" || low == "kick" {
+            items.push(ResultItem {
+                icon: IconKind::Kick,
+                icon_color: ACCENT_GREEN,
+                title: "Search Kick streams".to_string(),
+                subtitle: "Type k <game or streamer> to search Kick".to_string(),
+                hint: "k ...".to_string(),
+                bar_frac: None,
+                action: Action::OpenUrl("https://kick.com".to_string()),
                 hide_key: None,
             });
         }
@@ -946,7 +958,7 @@ impl FlowApp {
                     let info = if !self.status_msg.is_empty() {
                         self.status_msg.clone()
                     } else {
-                        "Saved locally  •  Zero telemetry  •  FlowRS v0.3".to_string()
+                        "Saved locally  •  Zero telemetry  •  FlowRS v0.3.3".to_string()
                     };
                     ui.label(RichText::new(info).size(10.8_f32).color(TEXT_MUTED));
                 });
@@ -967,6 +979,7 @@ impl eframe::App for FlowApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.corners_applied {
             self.corners_applied = true;
+            let _ = platform::cache_own_hwnd("FlowRS");
             platform::apply_rounded_corners("FlowRS");
         }
         if !self.hotkey_started {
