@@ -960,7 +960,7 @@ impl FlowApp {
                     let info = if !self.status_msg.is_empty() {
                         self.status_msg.clone()
                     } else {
-                        "Saved locally  •  Deep Sleep Idle  •  FlowRS v0.3.4".to_string()
+                        "Saved locally  •  0% CPU Sleep  •  FlowRS v0.3.5".to_string()
                     };
                     ui.label(RichText::new(info).size(10.8_f32).color(TEXT_MUTED));
                 });
@@ -1004,9 +1004,11 @@ impl eframe::App for FlowApp {
             _ => {}
         }
 
-        // True deep sleep when hidden: 0 repaints/sec until hotkey wakes the window
+        // Hard OS sleep when hidden: prevents eframe/glutin + AMD OpenGL driver
+        // from busy-spinning a full CPU core (12.5%) when SW_HIDE disables vsync.
         if !self.visible {
             self.last_hover_pos = None;
+            std::thread::sleep(Duration::from_millis(60));
             return;
         }
 

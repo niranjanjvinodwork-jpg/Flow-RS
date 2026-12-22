@@ -286,7 +286,7 @@ unsafe extern "system" fn enum_find_own_window(
     let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
     if len > 0 {
         let title = String::from_utf16_lossy(&buf[..len as usize]);
-        if title == "FlowRS" {
+        if title.contains("FlowRS") {
             let out = lparam as *mut isize;
             *out = hwnd as isize;
             return 0; // found exact own FlowRS window
@@ -431,7 +431,7 @@ pub fn spawn_global_hotkey(
                 ctx.request_repaint();
             }
             was_down = combo_down;
-            std::thread::sleep(std::time::Duration::from_millis(45));
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     });
 }
