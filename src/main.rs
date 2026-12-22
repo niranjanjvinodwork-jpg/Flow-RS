@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
     ViewportCommand,
 };
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, RefreshKind, System};
@@ -104,9 +104,10 @@ struct FlowApp {
     screen_h: f32,
     last_win_size: Vec2,
 
-    hotkey_flag: Arc<AtomicBool>,
+    hotkey_action: Arc<AtomicU8>,
     hotkey_mode: Arc<AtomicU8>,
     hotkey_started: bool,
+    ignore_enter_until: Option<Instant>,
 }
 
 impl FlowApp {
@@ -151,9 +152,10 @@ impl FlowApp {
             screen_h,
             last_win_size: Vec2::ZERO,
 
-            hotkey_flag: Arc::new(AtomicBool::new(false)),
+            hotkey_action: Arc::new(AtomicU8::new(0)),
             hotkey_mode: Arc::new(AtomicU8::new(hk_mode)),
             hotkey_started: false,
+            ignore_enter_until: None,
         }
     }
 
@@ -167,7 +169,9 @@ impl FlowApp {
         self.view = View::Search;
         self.query.clear();
         self.selected = 0;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if !platform::hide_window("FlowRS") {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
     }
 
     fn show(&mut self, ctx: &egui::Context) {
@@ -176,9 +180,9 @@ impl FlowApp {
         self.focus_input = true;
         self.selected = 0;
         self.last_win_size = Vec2::ZERO;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.ignore_enter_until = Some(Instant::now() + Duration::from_millis(280));
         platform::bring_to_front("FlowRS");
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
         platform::apply_rounded_corners("FlowRS");
     }
 
@@ -757,7 +761,7 @@ impl FlowApp {
                     let info = if !self.status_msg.is_empty() {
                         self.status_msg.clone()
                     } else {
-                        "Saved locally  •  Zero telemetry  •  FlowRS v0.2".to_string()
+                        "Saved locally  •  Zero telemetry  •  FlowRS v0.2.2".to_string()
                     };
                     ui.label(RichText::new(info).size(10.8_f32).color(TEXT_MUTED));
                 });
@@ -784,17 +788,20 @@ impl eframe::App for FlowApp {
             self.hotkey_started = true;
             platform::spawn_global_hotkey(
                 ctx.clone(),
-                self.hotkey_flag.clone(),
+                self.hotkey_action.clone(),
                 self.hotkey_mode.clone(),
             );
         }
 
-        if self.hotkey_flag.swap(false, Ordering::SeqCst) {
-            if self.visible {
-                self.hide(ctx);
-            } else {
-                self.show(ctx);
+        match self.hotkey_action.swap(0, Ordering::SeqCst) {
+            1 => self.show(ctx),
+            2 => {
+                self.visible = false;
+                self.view = View::Search;
+                self.query.clear();
+                self.selected = 0;
             }
+            _ => {}
         }
 
         if !self.visible {
@@ -840,7 +847,11 @@ impl eframe::App for FlowApp {
                     self.selected - 1
                 };
             }
-            if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            let enter_allowed = self
+                .ignore_enter_until
+                .map(|t| Instant::now() >= t)
+                .unwrap_or(true);
+            if enter_allowed && ctx.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.alt) {
                 if let Some(item) = results.get(self.selected) {
                     pending_action = Some(item.action.clone());
                 }

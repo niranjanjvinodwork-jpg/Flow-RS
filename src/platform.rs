@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 // Hotkey modes: 0 = Alt+Enter (default), 1 = Alt+Space, 2 = Ctrl+Space
@@ -268,9 +268,45 @@ pub fn run_system_cmd(cmd: &str) {
 pub fn run_system_cmd(_cmd: &str) {}
 
 #[cfg(windows)]
+pub fn is_window_visible(title: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+    unsafe {
+        let wtitle = to_wide_null(title);
+        let hwnd = FindWindowW(std::ptr::null(), wtitle.as_ptr());
+        !hwnd.is_null() && IsWindowVisible(hwnd) != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_window_visible(_title: &str) -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub fn hide_window(title: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
+    unsafe {
+        let wtitle = to_wide_null(title);
+        let hwnd = FindWindowW(std::ptr::null(), wtitle.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_HIDE);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn hide_window(_title: &str) -> bool {
+    false
+}
+
+#[cfg(windows)]
 pub fn bring_to_front(title: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+        BringWindowToTop, FindWindowW, SetForegroundWindow, SetWindowPos, ShowWindow,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
     };
     unsafe {
         let wtitle = to_wide_null(title);
@@ -278,6 +314,16 @@ pub fn bring_to_front(title: &str) {
         if !hwnd.is_null() {
             ShowWindow(hwnd, SW_SHOW);
             ShowWindow(hwnd, SW_RESTORE);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
         }
     }
@@ -286,26 +332,30 @@ pub fn bring_to_front(title: &str) {
 #[cfg(not(windows))]
 pub fn bring_to_front(_title: &str) {}
 
-/// Background thread listening for global hotkey with GetAsyncKeyState edge detection
-/// so Alt+Enter, Alt+Space, and Ctrl+Space work reliably even if RegisterHotKey is busy.
+/// Background thread polling the global hotkey via GetAsyncKeyState.
+/// Calls Win32 ShowWindow/SW_HIDE directly so the window ALWAYS opens even when
+/// eframe/winit pauses update() for a hidden window.
+/// hotkey_action: 0 = idle, 1 = just shown, 2 = just hidden.
 #[cfg(windows)]
 pub fn spawn_global_hotkey(
     ctx: egui::Context,
-    flag: Arc<AtomicBool>,
+    hotkey_action: Arc<AtomicU8>,
     hotkey_mode: Arc<AtomicU8>,
 ) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_RETURN, VK_SPACE,
+        GetAsyncKeyState, VK_CONTROL, VK_LMENU, VK_MENU, VK_RETURN, VK_RMENU, VK_SPACE,
     };
 
     std::thread::spawn(move || unsafe {
         let mut was_down = false;
         loop {
             let mode = hotkey_mode.load(Ordering::SeqCst);
-            let alt = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
-            let ctrl = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
-            let enter = (GetAsyncKeyState(VK_RETURN as i32) as u16 & 0x8000) != 0;
-            let space = (GetAsyncKeyState(VK_SPACE as i32) as u16 & 0x8000) != 0;
+            let alt = ((GetAsyncKeyState(VK_MENU as i32) as u16) & 0x8000) != 0
+                || ((GetAsyncKeyState(VK_LMENU as i32) as u16) & 0x8000) != 0
+                || ((GetAsyncKeyState(VK_RMENU as i32) as u16) & 0x8000) != 0;
+            let ctrl = ((GetAsyncKeyState(VK_CONTROL as i32) as u16) & 0x8000) != 0;
+            let enter = ((GetAsyncKeyState(VK_RETURN as i32) as u16) & 0x8000) != 0;
+            let space = ((GetAsyncKeyState(VK_SPACE as i32) as u16) & 0x8000) != 0;
 
             let combo_down = match mode {
                 HK_ALT_SPACE => alt && space,
@@ -314,11 +364,17 @@ pub fn spawn_global_hotkey(
             };
 
             if combo_down && !was_down {
-                flag.store(true, Ordering::SeqCst);
+                if is_window_visible("FlowRS") {
+                    hide_window("FlowRS");
+                    hotkey_action.store(2, Ordering::SeqCst);
+                } else {
+                    bring_to_front("FlowRS");
+                    hotkey_action.store(1, Ordering::SeqCst);
+                }
                 ctx.request_repaint();
             }
             was_down = combo_down;
-            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     });
 }
@@ -326,7 +382,7 @@ pub fn spawn_global_hotkey(
 #[cfg(not(windows))]
 pub fn spawn_global_hotkey(
     _ctx: egui::Context,
-    _flag: Arc<AtomicBool>,
+    _hotkey_action: Arc<AtomicU8>,
     _hotkey_mode: Arc<AtomicU8>,
 ) {
 }
