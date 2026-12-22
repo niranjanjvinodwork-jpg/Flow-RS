@@ -524,7 +524,7 @@ impl FlowApp {
                 items.push(ResultItem {
                     icon: IconKind::Sys,
                     icon_color: ACCENT_BLUE,
-                    title: format!("Install "{}" via Winget", pkg),
+                    title: format!("Install \"{}\" via Winget", pkg),
                     subtitle: "Runs winget install in a terminal window".to_string(),
                     hint: "Install".to_string(),
                     bar_frac: None,
@@ -1042,7 +1042,7 @@ impl eframe::App for FlowApp {
                         if !self.cfg.hidden_apps.contains(&key) {
                             self.cfg.hidden_apps.push(key);
                             config::save(&self.cfg);
-                            self.set_status(format!("Hidden "{}" (restore in Settings)", item.title));
+                            self.set_status(format!("Hidden \"{}\" (restore in Settings)", item.title));
                         }
                     }
                 }
