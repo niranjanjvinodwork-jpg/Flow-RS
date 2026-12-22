@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod calc;
+mod config;
 mod notch_sync;
 mod platform;
 
@@ -9,29 +10,54 @@ use eframe::egui::{
     self, Color32, CornerRadius, Key, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
     ViewportCommand,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, RefreshKind, System};
 
-// Minimal Spotlight Glass palette (solid opaque shell avoids AMD Vega OpenGL artifacts)
-const SHELL_BG: Color32 = Color32::from_rgb(22, 28, 39);
-const OUTER_SEAM: Color32 = Color32::from_rgb(56, 70, 94);
-const ROW_ACTIVE_BG: Color32 = Color32::from_rgb(38, 62, 98);
-const ROW_ACTIVE_STROKE: Color32 = Color32::from_rgb(88, 156, 238);
-const BADGE_BG: Color32 = Color32::from_rgb(34, 43, 59);
-const ACCENT_BLUE: Color32 = Color32::from_rgb(96, 178, 250);
-const ACCENT_GREEN: Color32 = Color32::from_rgb(86, 211, 155);
-const ACCENT_RED: Color32 = Color32::from_rgb(240, 108, 125);
-const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 198, 92);
+// Flow Launcher Fluent Dark palette (opaque matte shell = clean AMD Vega rendering)
+const SHELL_BG: Color32 = Color32::from_rgb(27, 32, 41);          // #1B2029
+const OUTER_SEAM: Color32 = Color32::from_rgb(54, 64, 82);        // subtle border
+const DIVIDER: Color32 = Color32::from_rgba_unmultiplied(160, 185, 220, 26);
+const ROW_ACTIVE_BG: Color32 = Color32::from_rgb(36, 48, 68);     // #243044
+const ROW_HOVER_BG: Color32 = Color32::from_rgb(32, 41, 56);
+const CARD_BG: Color32 = Color32::from_rgb(33, 40, 52);
+const PILL_BG: Color32 = Color32::from_rgb(41, 49, 64);
+const ACCENT_BLUE: Color32 = Color32::from_rgb(47, 129, 247);     // Fluent blue
+const ACCENT_SKY: Color32 = Color32::from_rgb(98, 182, 255);      // left indicator bar
+const ACCENT_GREEN: Color32 = Color32::from_rgb(52, 211, 134);
+const ACCENT_RED: Color32 = Color32::from_rgb(239, 76, 94);
+const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 178, 66);
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 247, 252);
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(176, 190, 212);
-const TEXT_MUTED: Color32 = Color32::from_rgb(130, 146, 172);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(164, 178, 200);
+const TEXT_MUTED: Color32 = Color32::from_rgb(122, 136, 160);
 
-const WIN_W: f32 = 590.0_f32;
-const HEADER_H: f32 = 56.0_f32;
-const ROW_H: f32 = 42.0_f32;
-const FOOTER_H: f32 = 34.0_f32;
+const WIN_W: f32 = 620.0_f32;
+const HEADER_H: f32 = 58.0_f32;
+const ROW_H: f32 = 52.0_f32;
+const FOOTER_H: f32 = 36.0_f32;
+const SETTINGS_H: f32 = 318.0_f32;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Search,
+    Settings,
+}
+
+#[derive(Clone, Copy)]
+enum IconKind {
+    Ram,
+    Check,
+    Play,
+    Power,
+    App,
+    Calc,
+    Web,
+    Kick,
+    Clip,
+    Sys,
+    Quit,
+}
 
 #[derive(Clone)]
 enum Action {
@@ -48,8 +74,8 @@ enum Action {
 
 #[derive(Clone)]
 struct ResultItem {
-    badge: String,
-    badge_color: Color32,
+    icon: IconKind,
+    icon_color: Color32,
     title: String,
     subtitle: String,
     hint: String,
@@ -58,13 +84,16 @@ struct ResultItem {
 }
 
 struct FlowApp {
+    view: View,
     query: String,
     selected: usize,
     visible: bool,
     status_msg: String,
     status_until: Option<Instant>,
     startup_enabled: bool,
+    cfg: config::AppConfig,
     focus_input: bool,
+    corners_applied: bool,
 
     apps: Vec<platform::IndexedApp>,
     sys: System,
@@ -76,6 +105,7 @@ struct FlowApp {
     last_win_size: Vec2,
 
     hotkey_flag: Arc<AtomicBool>,
+    hotkey_mode: Arc<AtomicU8>,
     hotkey_started: bool,
 }
 
@@ -87,6 +117,7 @@ impl FlowApp {
         visuals.override_text_color = Some(TEXT_PRIMARY);
         cc.egui_ctx.set_visuals(visuals);
 
+        let cfg = config::load();
         let (screen_w, screen_h) = platform::screen_size();
         let mut sys = System::new_with_specifics(
             RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
@@ -97,15 +128,19 @@ impl FlowApp {
         } else {
             0.0_f32
         };
+        let hk_mode = cfg.hotkey_mode;
 
         Self {
+            view: View::Search,
             query: String::new(),
             selected: 0,
             visible: true,
             status_msg: String::new(),
             status_until: None,
             startup_enabled: platform::is_startup_enabled(),
+            cfg,
             focus_input: true,
+            corners_applied: false,
 
             apps: platform::index_start_menu_apps(),
             sys,
@@ -117,6 +152,7 @@ impl FlowApp {
             last_win_size: Vec2::ZERO,
 
             hotkey_flag: Arc::new(AtomicBool::new(false)),
+            hotkey_mode: Arc::new(AtomicU8::new(hk_mode)),
             hotkey_started: false,
         }
     }
@@ -128,6 +164,7 @@ impl FlowApp {
 
     fn hide(&mut self, ctx: &egui::Context) {
         self.visible = false;
+        self.view = View::Search;
         self.query.clear();
         self.selected = 0;
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -135,11 +172,13 @@ impl FlowApp {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.visible = true;
+        self.view = View::Search;
         self.focus_input = true;
         self.selected = 0;
         self.last_win_size = Vec2::ZERO;
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+        platform::apply_rounded_corners("FlowRS");
     }
 
     fn refresh_ram_if_needed(&mut self) {
@@ -164,48 +203,50 @@ impl FlowApp {
         let low = q.to_lowercase();
         let mut items: Vec<ResultItem> = Vec::new();
 
-        // 1) Empty query — quick overview
+        // 1) Empty query — clean Fluent home overview
         if q.is_empty() {
             items.push(ResultItem {
-                badge: "RAM".to_string(),
-                badge_color: ACCENT_AMBER,
+                icon: IconKind::Ram,
+                icon_color: ACCENT_AMBER,
                 title: format!("RAM Relief ({:.0}% used)", self.ram_used_pct),
-                subtitle: "Type `ram` to view & close top memory-using apps".to_string(),
+                subtitle: "View & close top memory-using apps".to_string(),
                 hint: "ram".to_string(),
                 bar_frac: Some((self.ram_used_pct / 100.0_f32).clamp(0.0_f32, 1.0_f32)),
                 action: Action::SysCmd("taskmgr"),
             });
+            if self.cfg.notch_sync_enabled {
+                items.push(ResultItem {
+                    icon: IconKind::Check,
+                    icon_color: ACCENT_GREEN,
+                    title: "Quick-add to NotchRS".to_string(),
+                    subtitle: "Type todo <task> or note <text> offline".to_string(),
+                    hint: "todo".to_string(),
+                    bar_frac: None,
+                    action: Action::SysCmd("settings"),
+                });
+            }
             items.push(ResultItem {
-                badge: "TODO".to_string(),
-                badge_color: ACCENT_GREEN,
-                title: "Quick-add to NotchRS".to_string(),
-                subtitle: "Type `todo <task>` or `note <text>` to sync offline".to_string(),
-                hint: "todo".to_string(),
-                bar_frac: None,
-                action: Action::SysCmd("settings"),
-            });
-            items.push(ResultItem {
-                badge: "YT".to_string(),
-                badge_color: ACCENT_RED,
-                title: "Jump to YouTube or Kick".to_string(),
-                subtitle: "Type `yt <query>` or `kick <channel>`".to_string(),
+                icon: IconKind::Play,
+                icon_color: ACCENT_RED,
+                title: "YouTube / Kick".to_string(),
+                subtitle: "Search videos, channels, and livestreams".to_string(),
                 hint: "yt".to_string(),
                 bar_frac: None,
                 action: Action::OpenUrl("https://www.youtube.com".to_string()),
             });
             let next_startup = !self.startup_enabled;
             items.push(ResultItem {
-                badge: "BOOT".to_string(),
-                badge_color: if self.startup_enabled {
+                icon: IconKind::Power,
+                icon_color: if self.startup_enabled {
                     ACCENT_GREEN
                 } else {
-                    ACCENT_BLUE
+                    ACCENT_SKY
                 },
                 title: format!(
                     "Start with Windows: {}",
                     if self.startup_enabled { "ON" } else { "OFF" }
                 ),
-                subtitle: "Press Enter to toggle auto-start on boot".to_string(),
+                subtitle: "Toggle auto-start on system boot".to_string(),
                 hint: "Toggle".to_string(),
                 bar_frac: None,
                 action: Action::SetStartup(next_startup),
@@ -231,7 +272,10 @@ impl FlowApp {
                         return false;
                     }
                     let nl = name.to_lowercase();
-                    if matches!(nl.as_str(), "system" | "registry" | "idle" | "flow-rs.exe" | "flowrs.exe") {
+                    if matches!(
+                        nl.as_str(),
+                        "system" | "registry" | "idle" | "flow-rs.exe" | "flowrs.exe"
+                    ) {
                         return false;
                     }
                     filter.is_empty() || nl.contains(filter)
@@ -239,11 +283,11 @@ impl FlowApp {
                 .collect();
             procs.sort_by(|a, b| b.2.cmp(&a.2));
             let top_mem = procs.first().map(|p| p.2).unwrap_or(1).max(1) as f32;
-            for (pid, name, mem) in procs.into_iter().take(6) {
+            for (pid, name, mem) in procs.into_iter().take(5) {
                 let mb = mem as f32 / (1024.0_f32 * 1024.0_f32);
                 items.push(ResultItem {
-                    badge: "APP".to_string(),
-                    badge_color: if mb > 350.0_f32 {
+                    icon: IconKind::Ram,
+                    icon_color: if mb > 350.0_f32 {
                         ACCENT_RED
                     } else {
                         ACCENT_AMBER
@@ -259,75 +303,70 @@ impl FlowApp {
         }
 
         // 3) NotchRS sync: `todo ...`, `note ...`, `clip`
-        if let Some(rest) = low.strip_prefix("todo ").map(|_| q[5..].trim()) {
-            if !rest.is_empty() {
-                items.push(ResultItem {
-                    badge: "TODO".to_string(),
-                    badge_color: ACCENT_GREEN,
-                    title: format!("Add Todo: {}", rest),
-                    subtitle: "Saves directly to NotchRS offline state.json".to_string(),
-                    hint: "Save".to_string(),
-                    bar_frac: None,
-                    action: Action::AddNotchTodo(rest.to_string()),
-                });
-                items.push(ResultItem {
-                    badge: "NOTE".to_string(),
-                    badge_color: ACCENT_BLUE,
-                    title: format!("Save as Note: {}", rest),
-                    subtitle: "Appends to your NotchRS Notes tab".to_string(),
-                    hint: "Save".to_string(),
-                    bar_frac: None,
-                    action: Action::AddNotchNote(rest.to_string()),
-                });
-            }
-        }
-        if let Some(rest) = low.strip_prefix("note ").map(|_| q[5..].trim()) {
-            if !rest.is_empty() {
-                items.push(ResultItem {
-                    badge: "NOTE".to_string(),
-                    badge_color: ACCENT_BLUE,
-                    title: format!("Save Note: {}", rest),
-                    subtitle: "Appends directly to NotchRS Notes".to_string(),
-                    hint: "Save".to_string(),
-                    bar_frac: None,
-                    action: Action::AddNotchNote(rest.to_string()),
-                });
-            }
-        }
-        if low == "clip" || low.starts_with("clip ") {
-            let clips = notch_sync::get_clipboard_items();
-            if clips.is_empty() {
-                items.push(ResultItem {
-                    badge: "CLIP".to_string(),
-                    badge_color: TEXT_MUTED,
-                    title: "No NotchRS clipboard items found".to_string(),
-                    subtitle: "Copy text while NotchRS is running to sync".to_string(),
-                    hint: String::new(),
-                    bar_frac: None,
-                    action: Action::CopyText(String::new()),
-                });
-            } else {
-                for c in clips {
+        if self.cfg.notch_sync_enabled {
+            if let Some(rest) = low.strip_prefix("todo ").map(|_| q[5..].trim()) {
+                if !rest.is_empty() {
                     items.push(ResultItem {
-                        badge: if notch_sync::is_likely_secret(&c) {
-                            "OTP".to_string()
-                        } else {
-                            "CLIP".to_string()
-                        },
-                        badge_color: if notch_sync::is_likely_secret(&c) {
-                            ACCENT_AMBER
-                        } else {
-                            ACCENT_BLUE
-                        },
-                        title: notch_sync::mask_preview(&c),
-                        subtitle: "From NotchRS clipboard history".to_string(),
-                        hint: "Copy".to_string(),
+                        icon: IconKind::Check,
+                        icon_color: ACCENT_GREEN,
+                        title: format!("Add Todo: {}", rest),
+                        subtitle: "Saves to NotchRS offline state.json".to_string(),
+                        hint: "Save".to_string(),
                         bar_frac: None,
-                        action: Action::CopyText(c),
+                        action: Action::AddNotchTodo(rest.to_string()),
+                    });
+                    items.push(ResultItem {
+                        icon: IconKind::Clip,
+                        icon_color: ACCENT_SKY,
+                        title: format!("Save as Note: {}", rest),
+                        subtitle: "Appends to NotchRS Notes".to_string(),
+                        hint: "Save".to_string(),
+                        bar_frac: None,
+                        action: Action::AddNotchNote(rest.to_string()),
                     });
                 }
             }
-            return items;
+            if let Some(rest) = low.strip_prefix("note ").map(|_| q[5..].trim()) {
+                if !rest.is_empty() {
+                    items.push(ResultItem {
+                        icon: IconKind::Clip,
+                        icon_color: ACCENT_SKY,
+                        title: format!("Save Note: {}", rest),
+                        subtitle: "Appends to NotchRS Notes".to_string(),
+                        hint: "Save".to_string(),
+                        bar_frac: None,
+                        action: Action::AddNotchNote(rest.to_string()),
+                    });
+                }
+            }
+            if low == "clip" || low.starts_with("clip ") {
+                let clips = notch_sync::get_clipboard_items();
+                if clips.is_empty() {
+                    items.push(ResultItem {
+                        icon: IconKind::Clip,
+                        icon_color: TEXT_MUTED,
+                        title: "No NotchRS clipboard items found".to_string(),
+                        subtitle: "Copy text while NotchRS is running to sync".to_string(),
+                        hint: String::new(),
+                        bar_frac: None,
+                        action: Action::CopyText(String::new()),
+                    });
+                } else {
+                    for c in clips {
+                        let secret = notch_sync::is_likely_secret(&c);
+                        items.push(ResultItem {
+                            icon: IconKind::Clip,
+                            icon_color: if secret { ACCENT_AMBER } else { ACCENT_SKY },
+                            title: notch_sync::mask_preview(&c),
+                            subtitle: "From NotchRS clipboard history".to_string(),
+                            hint: "Copy".to_string(),
+                            bar_frac: None,
+                            action: Action::CopyText(c),
+                        });
+                    }
+                }
+                return items;
+            }
         }
 
         // 4) Startup toggle command
@@ -340,8 +379,8 @@ impl FlowApp {
                 !self.startup_enabled
             };
             items.push(ResultItem {
-                badge: "BOOT".to_string(),
-                badge_color: if enable { ACCENT_GREEN } else { ACCENT_RED },
+                icon: IconKind::Power,
+                icon_color: if enable { ACCENT_GREEN } else { ACCENT_RED },
                 title: format!(
                     "Turn Start with Windows {}",
                     if enable { "ON" } else { "OFF" }
@@ -357,8 +396,8 @@ impl FlowApp {
         // 5) Smart offline calculator & unit conversion
         if let Some(res) = calc::eval(q) {
             items.push(ResultItem {
-                badge: "=".to_string(),
-                badge_color: ACCENT_BLUE,
+                icon: IconKind::Calc,
+                icon_color: ACCENT_SKY,
                 title: res.display,
                 subtitle: res.subtitle,
                 hint: "Copy".to_string(),
@@ -367,12 +406,12 @@ impl FlowApp {
             });
         }
 
-        // 6) Stream shortcuts: `yt <query>`, `kick <channel>`, `g <query>`
+        // 6) Stream shortcuts
         if let Some(rest) = low.strip_prefix("yt ").map(|_| q[3..].trim()) {
             let encoded = url_encode(rest);
             items.push(ResultItem {
-                badge: "YT".to_string(),
-                badge_color: ACCENT_RED,
+                icon: IconKind::Play,
+                icon_color: ACCENT_RED,
                 title: format!("YouTube: {}", rest),
                 subtitle: "Jump straight to YouTube search results".to_string(),
                 hint: "Open".to_string(),
@@ -386,8 +425,8 @@ impl FlowApp {
         if let Some(rest) = low.strip_prefix("kick ").map(|_| q[5..].trim()) {
             let slug = rest.replace(' ', "");
             items.push(ResultItem {
-                badge: "KICK".to_string(),
-                badge_color: ACCENT_GREEN,
+                icon: IconKind::Kick,
+                icon_color: ACCENT_GREEN,
                 title: format!("Kick: {}", slug),
                 subtitle: format!("Open kick.com/{}", slug),
                 hint: "Watch".to_string(),
@@ -416,8 +455,8 @@ impl FlowApp {
         matched.sort_by_key(|(rank, _)| *rank);
         for (_, app) in matched.into_iter().take(4) {
             items.push(ResultItem {
-                badge: "APP".to_string(),
-                badge_color: ACCENT_BLUE,
+                icon: IconKind::App,
+                icon_color: ACCENT_SKY,
                 title: app.name.clone(),
                 subtitle: "Application".to_string(),
                 hint: "Open".to_string(),
@@ -438,8 +477,8 @@ impl FlowApp {
         ] {
             if kw.contains(&low) || label.to_lowercase().contains(&low) {
                 items.push(ResultItem {
-                    badge: "SYS".to_string(),
-                    badge_color: TEXT_SECONDARY,
+                    icon: IconKind::Sys,
+                    icon_color: TEXT_SECONDARY,
                     title: label.to_string(),
                     subtitle: desc.to_string(),
                     hint: "Run".to_string(),
@@ -450,8 +489,8 @@ impl FlowApp {
         }
         if "quit".starts_with(&low) || "exit".starts_with(&low) {
             items.push(ResultItem {
-                badge: "QUIT".to_string(),
-                badge_color: ACCENT_RED,
+                icon: IconKind::Quit,
+                icon_color: ACCENT_RED,
                 title: "Quit FlowRS".to_string(),
                 subtitle: "Close launcher completely".to_string(),
                 hint: "Exit".to_string(),
@@ -460,11 +499,11 @@ impl FlowApp {
             });
         }
 
-        // 9) Fallback web search / direct URL
+        // 9) Web fallback
         if q.starts_with("http://") || q.starts_with("https://") {
             items.push(ResultItem {
-                badge: "URL".to_string(),
-                badge_color: ACCENT_BLUE,
+                icon: IconKind::Web,
+                icon_color: ACCENT_SKY,
                 title: q.to_string(),
                 subtitle: "Open URL in browser".to_string(),
                 hint: "Open".to_string(),
@@ -474,8 +513,8 @@ impl FlowApp {
         } else if items.is_empty() || low.starts_with("g ") {
             let term = low.strip_prefix("g ").map(|_| q[2..].trim()).unwrap_or(q);
             items.push(ResultItem {
-                badge: "WEB".to_string(),
-                badge_color: ACCENT_BLUE,
+                icon: IconKind::Web,
+                icon_color: ACCENT_SKY,
                 title: format!("Search Google for \"{}\"", term),
                 subtitle: "Open in default browser".to_string(),
                 hint: "Search".to_string(),
@@ -487,7 +526,7 @@ impl FlowApp {
             });
         }
 
-        items.truncate(6);
+        items.truncate(5);
         items
     }
 
@@ -554,17 +593,199 @@ impl FlowApp {
             }
         }
     }
+
+    fn draw_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Header: back arrow + "Settings" + Done pill
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(18, 14))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (back_r, back_resp) =
+                        ui.allocate_exact_size(Vec2::new(28.0_f32, 28.0_f32), egui::Sense::click());
+                    if back_resp.hovered() {
+                        ui.painter().rect_filled(back_r, CornerRadius::same(8), PILL_BG);
+                    }
+                    draw_back_arrow(ui.painter(), back_r.center(), TEXT_PRIMARY);
+                    if back_resp.clicked() {
+                        self.view = View::Search;
+                        self.focus_input = true;
+                    }
+                    ui.add_space(6.0_f32);
+                    ui.label(
+                        RichText::new("Settings")
+                            .size(18.0_f32)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let done_btn = egui::Button::new(
+                            RichText::new("Done")
+                                .size(11.5_f32)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        )
+                        .fill(PILL_BG)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(56.0_f32, 26.0_f32))
+                        .stroke(Stroke::NONE);
+                        if ui.add(done_btn).clicked() {
+                            self.view = View::Search;
+                            self.focus_input = true;
+                        }
+                    });
+                });
+            });
+
+        draw_divider(ui, 16.0_f32);
+        ui.add_space(10.0_f32);
+
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(18, 0))
+            .show(ui, |ui| {
+                // Row 1: Global Hotkey segmented picker
+                settings_row(ui, "Global Hotkey", |ui| {
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(24, 29, 38))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(3, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0_f32;
+                                for mode in [
+                                    platform::HK_ALT_ENTER,
+                                    platform::HK_ALT_SPACE,
+                                    platform::HK_CTRL_SPACE,
+                                ] {
+                                    let active = self.cfg.hotkey_mode == mode;
+                                    let b = egui::Button::new(
+                                        RichText::new(platform::hotkey_label(mode))
+                                            .size(11.0_f32)
+                                            .strong()
+                                            .color(if active {
+                                                TEXT_PRIMARY
+                                            } else {
+                                                TEXT_SECONDARY
+                                            }),
+                                    )
+                                    .fill(if active {
+                                        ACCENT_BLUE
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .corner_radius(CornerRadius::same(7))
+                                    .min_size(Vec2::new(72.0_f32, 24.0_f32))
+                                    .stroke(Stroke::NONE);
+                                    if ui.add(b).clicked() {
+                                        self.cfg.hotkey_mode = mode;
+                                        self.hotkey_mode.store(mode, Ordering::SeqCst);
+                                        config::save(&self.cfg);
+                                        self.set_status(format!(
+                                            "Hotkey set to {}",
+                                            platform::hotkey_label(mode)
+                                        ));
+                                    }
+                                }
+                            });
+                        });
+                });
+
+                ui.add_space(8.0_f32);
+                // Row 2: Start with Windows toggle
+                settings_row(ui, "Start with Windows", |ui| {
+                    if draw_toggle(ui, self.startup_enabled, ACCENT_GREEN) {
+                        let next = !self.startup_enabled;
+                        if platform::set_startup_enabled(next) {
+                            self.startup_enabled = next;
+                            self.set_status(format!(
+                                "Start with Windows: {}",
+                                if next { "ON" } else { "OFF" }
+                            ));
+                        }
+                    }
+                });
+
+                ui.add_space(8.0_f32);
+                // Row 3: NotchRS Offline Sync toggle
+                settings_row(ui, "NotchRS Offline Sync", |ui| {
+                    if draw_toggle(ui, self.cfg.notch_sync_enabled, ACCENT_BLUE) {
+                        self.cfg.notch_sync_enabled = !self.cfg.notch_sync_enabled;
+                        config::save(&self.cfg);
+                    }
+                });
+
+                ui.add_space(8.0_f32);
+                // Row 4: Maintenance buttons
+                settings_row(ui, "Maintenance", |ui| {
+                    ui.horizontal(|ui| {
+                        let reidx = egui::Button::new(
+                            RichText::new("Re-index Apps")
+                                .size(11.0_f32)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .fill(PILL_BG)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(92.0_f32, 28.0_f32))
+                        .stroke(Stroke::NONE);
+                        if ui.add(reidx).clicked() {
+                            self.apps = platform::index_start_menu_apps();
+                            self.set_status(format!("Indexed {} apps", self.apps.len()));
+                        }
+
+                        let quit = egui::Button::new(
+                            RichText::new("Quit FlowRS")
+                                .size(11.0_f32)
+                                .color(ACCENT_RED),
+                        )
+                        .fill(PILL_BG)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(82.0_f32, 28.0_f32))
+                        .stroke(Stroke::NONE);
+                        if ui.add(quit).clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    });
+                });
+            });
+
+        ui.add_space(14.0_f32);
+        draw_divider(ui, 16.0_f32);
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(18, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let info = if !self.status_msg.is_empty() {
+                        self.status_msg.clone()
+                    } else {
+                        "Saved locally  •  Zero telemetry  •  FlowRS v0.2".to_string()
+                    };
+                    ui.label(RichText::new(info).size(10.8_f32).color(TEXT_MUTED));
+                });
+            });
+    }
 }
 
 impl eframe::App for FlowApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [22.0_f32 / 255.0_f32, 28.0_f32 / 255.0_f32, 39.0_f32 / 255.0_f32, 1.0_f32]
+        [
+            27.0_f32 / 255.0_f32,
+            32.0_f32 / 255.0_f32,
+            41.0_f32 / 255.0_f32,
+            1.0_f32,
+        ]
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.corners_applied {
+            self.corners_applied = true;
+            platform::apply_rounded_corners("FlowRS");
+        }
         if !self.hotkey_started {
             self.hotkey_started = true;
-            platform::spawn_global_hotkey(ctx.clone(), self.hotkey_flag.clone());
+            platform::spawn_global_hotkey(
+                ctx.clone(),
+                self.hotkey_flag.clone(),
+                self.hotkey_mode.clone(),
+            );
         }
 
         if self.hotkey_flag.swap(false, Ordering::SeqCst) {
@@ -581,7 +802,12 @@ impl eframe::App for FlowApp {
         }
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.hide(ctx);
+            if self.view == View::Settings {
+                self.view = View::Search;
+                self.focus_input = true;
+            } else {
+                self.hide(ctx);
+            }
             return;
         }
 
@@ -592,32 +818,41 @@ impl eframe::App for FlowApp {
             }
         }
 
-        let results = self.build_results();
+        let results = if self.view == View::Search {
+            self.build_results()
+        } else {
+            Vec::new()
+        };
         if !results.is_empty() && self.selected >= results.len() {
             self.selected = results.len() - 1;
         }
 
-        // Keyboard navigation
-        if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !results.is_empty() {
-            self.selected = (self.selected + 1) % results.len();
-        }
-        if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !results.is_empty() {
-            self.selected = if self.selected == 0 {
-                results.len() - 1
-            } else {
-                self.selected - 1
-            };
-        }
         let mut pending_action: Option<Action> = None;
-        if ctx.input(|i| i.key_pressed(Key::Enter)) {
-            if let Some(item) = results.get(self.selected) {
-                pending_action = Some(item.action.clone());
+        if self.view == View::Search {
+            if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !results.is_empty() {
+                self.selected = (self.selected + 1) % results.len();
+            }
+            if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !results.is_empty() {
+                self.selected = if self.selected == 0 {
+                    results.len() - 1
+                } else {
+                    self.selected - 1
+                };
+            }
+            if ctx.input(|i| i.key_pressed(Key::Enter)) {
+                if let Some(item) = results.get(self.selected) {
+                    pending_action = Some(item.action.clone());
+                }
             }
         }
 
         // Exact DPI-centered sizing
-        let rows_h = (results.len() as f32) * ROW_H;
-        let win_h = (HEADER_H + rows_h + FOOTER_H + 14.0_f32).clamp(150.0_f32, 368.0_f32);
+        let win_h = if self.view == View::Settings {
+            SETTINGS_H
+        } else {
+            let rows_h = (results.len() as f32) * ROW_H;
+            (HEADER_H + rows_h + FOOTER_H + 18.0_f32).clamp(160.0_f32, 378.0_f32)
+        };
         let desired = Vec2::new(WIN_W, win_h);
         if (desired - self.last_win_size).length() > 0.5_f32 {
             self.last_win_size = desired;
@@ -628,30 +863,36 @@ impl eframe::App for FlowApp {
             let y = ((sh - win_h) * 0.34_f32).max(40.0_f32).round();
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(desired));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(x, y)));
+            platform::apply_rounded_corners("FlowRS");
         }
 
         let frame = egui::Frame::NONE
             .fill(SHELL_BG)
+            .corner_radius(CornerRadius::same(14))
             .stroke(Stroke::new(1.0_f32, OUTER_SEAM));
 
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            // 1) Spotlight Search Bar Header
+            if self.view == View::Settings {
+                self.draw_settings(ui, ctx);
+                return;
+            }
+
+            // 1) Fluent Search Header: vector magnifying glass + input + hotkey pill + Settings gear
             egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(16, 12))
+                .inner_margin(egui::Margin::symmetric(18, 13))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("⌕")
-                                .size(21.0_f32)
-                                .color(TEXT_SECONDARY),
-                        );
+                        let (mag_r, _) =
+                            ui.allocate_exact_size(Vec2::new(24.0_f32, 24.0_f32), egui::Sense::hover());
+                        draw_search_icon(ui.painter(), mag_r.center(), TEXT_SECONDARY);
                         ui.add_space(6.0_f32);
+
                         let edit = egui::TextEdit::singleline(&mut self.query)
-                            .desired_width(ui.available_width() - 82.0_f32)
+                            .desired_width((ui.available_width() - 122.0_f32).max(120.0_f32))
                             .frame(false)
                             .font(egui::FontId::proportional(19.0_f32))
                             .hint_text(
-                                RichText::new("Search apps, ram, todo, math, yt…")
+                                RichText::new("Search apps, ram, todo, math, yt...")
                                     .color(TEXT_MUTED),
                             );
                         let resp = ui.add(edit);
@@ -662,42 +903,60 @@ impl eframe::App for FlowApp {
                         if resp.changed() {
                             self.selected = 0;
                         }
+
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Gear Settings button
+                            let (gear_r, gear_resp) = ui.allocate_exact_size(
+                                Vec2::new(28.0_f32, 28.0_f32),
+                                egui::Sense::click(),
+                            );
+                            if gear_resp.hovered() {
+                                ui.painter().rect_filled(gear_r, CornerRadius::same(8), PILL_BG);
+                            }
+                            draw_gear_icon(
+                                ui.painter(),
+                                gear_r.center(),
+                                if gear_resp.hovered() {
+                                    TEXT_PRIMARY
+                                } else {
+                                    TEXT_SECONDARY
+                                },
+                            );
+                            if gear_resp.clicked() {
+                                self.view = View::Settings;
+                            }
+
+                            ui.add_space(6.0_f32);
+                            // Hotkey indicator pill
                             egui::Frame::NONE
-                                .fill(BADGE_BG)
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(7, 3))
+                                .fill(PILL_BG)
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(egui::Margin::symmetric(8, 4))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("Alt+Space")
-                                            .size(10.0_f32)
-                                            .color(TEXT_MUTED),
+                                        RichText::new(platform::hotkey_label(self.cfg.hotkey_mode))
+                                            .size(10.2_f32)
+                                            .color(TEXT_SECONDARY),
                                     );
                                 });
                         });
                     });
                 });
 
-            // Hairline divider
-            let div = Rect::from_min_size(
-                Pos2::new(ui.max_rect().left() + 14.0_f32, ui.cursor().top()),
-                Vec2::new(ui.available_width() - 28.0_f32, 1.0_f32),
-            );
-            ui.painter().rect_filled(
-                div,
-                CornerRadius::same(0),
-                Color32::from_rgba_unmultiplied(150, 185, 235, 34),
-            );
+            draw_divider(ui, 16.0_f32);
             ui.add_space(6.0_f32);
 
-            // 2) Result rows
+            // 2) Fluent result rows with NotchRS-style cosine-bell hover wave
+            let hover_pos = ctx.input(|i| i.pointer.hover_pos());
+            let mut any_hover = false;
+
             for (idx, item) in results.iter().enumerate() {
                 let is_sel = idx == self.selected;
-                let (row_rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width() - 20.0_f32, ROW_H - 4.0_f32),
+                let (slot_r, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width() - 24.0_f32, ROW_H - 4.0_f32),
                     egui::Sense::click(),
                 );
-                let row_rect = row_rect.translate(Vec2::new(10.0_f32, 0.0_f32));
+                let row_rect = slot_r.translate(Vec2::new(12.0_f32, 0.0_f32));
                 if resp.hovered() {
                     self.selected = idx;
                 }
@@ -705,96 +964,114 @@ impl eframe::App for FlowApp {
                     pending_action = Some(item.action.clone());
                 }
 
-                if is_sel {
-                    ui.painter().rect_filled(row_rect, CornerRadius::same(10), ROW_ACTIVE_BG);
-                    ui.painter().rect_stroke(
-                        row_rect,
-                        CornerRadius::same(10),
-                        Stroke::new(1.0_f32, ROW_ACTIVE_STROKE),
-                        StrokeKind::Inside,
-                    );
+                // Smooth cosine-bell hover proximity wave (NotchRS style)
+                let prox = hover_pos
+                    .filter(|p| {
+                        p.x >= row_rect.left() - 8.0_f32 && p.x <= row_rect.right() + 8.0_f32
+                    })
+                    .map(|p| {
+                        let dist = (p.y - row_rect.center().y).abs();
+                        let radius = 64.0_f32;
+                        if dist < radius {
+                            0.5_f32
+                                * (1.0_f32 + (std::f32::consts::PI * dist / radius).cos())
+                        } else {
+                            0.0_f32
+                        }
+                    })
+                    .unwrap_or(0.0_f32);
+                if prox > 0.01_f32 {
+                    any_hover = true;
                 }
 
-                // Left pill badge
-                let badge_rect = Rect::from_center_size(
-                    Pos2::new(row_rect.left() + 28.0_f32, row_rect.center().y),
-                    Vec2::new(38.0_f32, 22.0_f32),
-                );
-                ui.painter().rect_filled(badge_rect, CornerRadius::same(6), BADGE_BG);
-                ui.painter().text(
-                    badge_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    &item.badge,
-                    egui::FontId::proportional(9.5_f32),
-                    item.badge_color,
-                );
+                // Tonal fill (zero harsh wireframe outlines)
+                if is_sel {
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(10), ROW_ACTIVE_BG);
+                    // Flow Launcher's signature slim 3px rounded sky-blue vertical accent bar
+                    let bar_h = (22.0_f32 + prox * 6.0_f32).min(row_rect.height() - 12.0_f32);
+                    let accent = Rect::from_center_size(
+                        Pos2::new(row_rect.left() + 4.5_f32, row_rect.center().y),
+                        Vec2::new(3.5_f32, bar_h),
+                    );
+                    ui.painter().rect_filled(accent, CornerRadius::same(2), ACCENT_SKY);
+                } else if prox > 0.15_f32 {
+                    ui.painter().rect_filled(row_rect, CornerRadius::same(10), ROW_HOVER_BG);
+                }
+
+                // Vector icon badge with subtle hover magnification lift
+                let icon_size = 24.0_f32 + prox * 4.0_f32;
+                let lift_y = -prox * 1.6_f32;
+                let icon_center = Pos2::new(row_rect.left() + 30.0_f32, row_rect.center().y + lift_y);
+                draw_result_icon(ui.painter(), icon_center, icon_size, item.icon, item.icon_color);
 
                 // Title & subtitle
                 ui.painter().text(
-                    Pos2::new(row_rect.left() + 56.0_f32, row_rect.center().y - 6.0_f32),
+                    Pos2::new(row_rect.left() + 56.0_f32, row_rect.center().y - 7.5_f32 + lift_y * 0.4_f32),
                     egui::Align2::LEFT_CENTER,
                     &item.title,
-                    egui::FontId::proportional(13.2_f32),
+                    egui::FontId::proportional(13.8_f32),
                     TEXT_PRIMARY,
                 );
                 ui.painter().text(
-                    Pos2::new(row_rect.left() + 56.0_f32, row_rect.center().y + 8.0_f32),
+                    Pos2::new(row_rect.left() + 56.0_f32, row_rect.center().y + 9.0_f32 + lift_y * 0.4_f32),
                     egui::Align2::LEFT_CENTER,
                     &item.subtitle,
-                    egui::FontId::proportional(10.4_f32),
+                    egui::FontId::proportional(10.8_f32),
                     TEXT_SECONDARY,
                 );
 
-                // Optional subtle RAM bar
+                // Optional sleek rounded RAM progress bar
                 if let Some(frac) = item.bar_frac {
                     let bar_bg = Rect::from_center_size(
-                        Pos2::new(row_rect.right() - 122.0_f32, row_rect.center().y),
-                        Vec2::new(72.0_f32, 6.0_f32),
+                        Pos2::new(row_rect.right() - 120.0_f32, row_rect.center().y),
+                        Vec2::new(84.0_f32, 6.0_f32),
                     );
                     ui.painter().rect_filled(
                         bar_bg,
                         CornerRadius::same(3),
-                        Color32::from_rgb(38, 48, 66),
+                        Color32::from_rgb(46, 56, 74),
                     );
                     let bar_fg = Rect::from_min_size(
                         bar_bg.min,
                         Vec2::new(bar_bg.width() * frac, bar_bg.height()),
                     );
                     ui.painter()
-                        .rect_filled(bar_fg, CornerRadius::same(3), item.badge_color);
+                        .rect_filled(bar_fg, CornerRadius::same(3), item.icon_color);
                 }
 
-                // Right hint text
+                // Right keycap hint (pure ASCII text — zero missing □ boxes)
                 if !item.hint.is_empty() {
-                    let hint_txt = if is_sel {
-                        format!("{}  ↵", item.hint)
-                    } else {
-                        item.hint.clone()
-                    };
+                    let label = if is_sel { "Enter" } else { item.hint.as_str() };
+                    let w = (label.len() as f32 * 6.5_f32 + 16.0_f32).max(40.0_f32);
+                    let pill = Rect::from_center_size(
+                        Pos2::new(row_rect.right() - 14.0_f32 - w * 0.5_f32, row_rect.center().y),
+                        Vec2::new(w, 22.0_f32),
+                    );
+                    ui.painter().rect_filled(
+                        pill,
+                        CornerRadius::same(6),
+                        if is_sel {
+                            Color32::from_rgb(48, 62, 86)
+                        } else {
+                            Color32::from_rgb(35, 43, 56)
+                        },
+                    );
                     ui.painter().text(
-                        Pos2::new(row_rect.right() - 14.0_f32, row_rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        hint_txt,
-                        egui::FontId::proportional(10.6_f32),
+                        pill.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label,
+                        egui::FontId::proportional(10.0_f32),
                         if is_sel { TEXT_PRIMARY } else { TEXT_MUTED },
                     );
                 }
                 ui.add_space(4.0_f32);
             }
 
-            // 3) Minimal Spotlight footer strip
+            // 3) Clean Fluent footer strip
             ui.add_space(2.0_f32);
-            let fdiv = Rect::from_min_size(
-                Pos2::new(ui.max_rect().left() + 14.0_f32, ui.cursor().top()),
-                Vec2::new(ui.available_width() - 28.0_f32, 1.0_f32),
-            );
-            ui.painter().rect_filled(
-                fdiv,
-                CornerRadius::same(0),
-                Color32::from_rgba_unmultiplied(150, 185, 235, 28),
-            );
+            draw_divider(ui, 16.0_f32);
             egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(16, 7))
+                .inner_margin(egui::Margin::symmetric(18, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let left_txt = if !self.status_msg.is_empty() {
@@ -806,16 +1083,26 @@ impl eframe::App for FlowApp {
                                 if self.startup_enabled { "ON" } else { "OFF" }
                             )
                         };
-                        ui.label(RichText::new(left_txt).size(10.5_f32).color(TEXT_MUTED));
+                        ui.label(RichText::new(left_txt).size(10.6_f32).color(TEXT_MUTED));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new("↑↓  Enter  Esc")
-                                    .size(10.5_f32)
-                                    .color(TEXT_MUTED),
-                            );
+                            for k in ["Esc", "Enter", "Up/Down"] {
+                                egui::Frame::NONE
+                                    .fill(PILL_BG)
+                                    .corner_radius(CornerRadius::same(5))
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(k).size(9.8_f32).color(TEXT_SECONDARY),
+                                        );
+                                    });
+                            }
                         });
                     });
                 });
+
+            if any_hover {
+                ctx.request_repaint();
+            }
         });
 
         if let Some(action) = pending_action {
@@ -827,6 +1114,214 @@ impl eframe::App for FlowApp {
         } else {
             250
         }));
+    }
+}
+
+fn draw_divider(ui: &mut egui::Ui, pad_x: f32) {
+    let div = Rect::from_min_size(
+        Pos2::new(ui.max_rect().left() + pad_x, ui.cursor().top()),
+        Vec2::new((ui.available_width() - pad_x * 2.0_f32).max(20.0_f32), 1.0_f32),
+    );
+    ui.painter().rect_filled(div, CornerRadius::same(0), DIVIDER);
+}
+
+fn settings_row(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE
+        .fill(CARD_BG)
+        .corner_radius(CornerRadius::same(11))
+        .inner_margin(egui::Margin::symmetric(14, 11))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(13.0_f32).color(TEXT_PRIMARY));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+            });
+        });
+}
+
+fn draw_toggle(ui: &mut egui::Ui, on: bool, active_color: Color32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0_f32, 22.0_f32), egui::Sense::click());
+    let bg = if on {
+        active_color
+    } else {
+        Color32::from_rgb(54, 64, 82)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(11), bg);
+    let knob_x = if on {
+        rect.right() - 11.0_f32
+    } else {
+        rect.left() + 11.0_f32
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, rect.center().y), 8.5_f32, Color32::WHITE);
+    resp.clicked()
+}
+
+fn draw_search_icon(p: &egui::Painter, c: Pos2, color: Color32) {
+    let ring = Pos2::new(c.x - 2.0_f32, c.y - 2.0_f32);
+    p.circle_stroke(ring, 6.8_f32, Stroke::new(1.8_f32, color));
+    p.line_segment(
+        [
+            Pos2::new(ring.x + 5.0_f32, ring.y + 5.0_f32),
+            Pos2::new(ring.x + 9.5_f32, ring.y + 9.5_f32),
+        ],
+        Stroke::new(2.0_f32, color),
+    );
+}
+
+fn draw_gear_icon(p: &egui::Painter, c: Pos2, color: Color32) {
+    p.circle_stroke(c, 5.2_f32, Stroke::new(1.7_f32, color));
+    p.circle_stroke(c, 2.0_f32, Stroke::new(1.4_f32, color));
+    for i in 0..8 {
+        let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+        let dir = Vec2::new(ang.cos(), ang.sin());
+        p.line_segment(
+            [c + dir * 5.6_f32, c + dir * 8.2_f32],
+            Stroke::new(1.9_f32, color),
+        );
+    }
+}
+
+fn draw_back_arrow(p: &egui::Painter, c: Pos2, color: Color32) {
+    p.line_segment(
+        [Pos2::new(c.x + 6.0_f32, c.y), Pos2::new(c.x - 5.0_f32, c.y)],
+        Stroke::new(1.9_f32, color),
+    );
+    p.line_segment(
+        [Pos2::new(c.x - 5.0_f32, c.y), Pos2::new(c.x - 0.5_f32, c.y - 4.8_f32)],
+        Stroke::new(1.9_f32, color),
+    );
+    p.line_segment(
+        [Pos2::new(c.x - 5.0_f32, c.y), Pos2::new(c.x - 0.5_f32, c.y + 4.8_f32)],
+        Stroke::new(1.9_f32, color),
+    );
+}
+
+fn draw_result_icon(p: &egui::Painter, c: Pos2, size: f32, kind: IconKind, color: Color32) {
+    let r = size * 0.5_f32;
+    let badge = Rect::from_center_size(c, Vec2::new(size, size));
+    match kind {
+        IconKind::Ram => {
+            p.rect_stroke(
+                badge.shrink(4.0_f32),
+                CornerRadius::same(3),
+                Stroke::new(1.6_f32, color),
+                StrokeKind::Inside,
+            );
+            p.rect_filled(badge.shrink(7.5_f32), CornerRadius::same(2), color);
+            for off in [-4.0_f32, 0.0_f32, 4.0_f32] {
+                p.line_segment(
+                    [Pos2::new(c.x + off, badge.top() + 1.0_f32), Pos2::new(c.x + off, badge.top() + 4.0_f32)],
+                    Stroke::new(1.4_f32, color),
+                );
+                p.line_segment(
+                    [Pos2::new(c.x + off, badge.bottom() - 4.0_f32), Pos2::new(c.x + off, badge.bottom() - 1.0_f32)],
+                    Stroke::new(1.4_f32, color),
+                );
+            }
+        }
+        IconKind::Check => {
+            p.circle_filled(c, r * 0.85_f32, color);
+            p.line_segment(
+                [Pos2::new(c.x - 4.5_f32, c.y + 0.2_f32), Pos2::new(c.x - 1.2_f32, c.y + 3.5_f32)],
+                Stroke::new(2.0_f32, Color32::from_rgb(16, 24, 20)),
+            );
+            p.line_segment(
+                [Pos2::new(c.x - 1.2_f32, c.y + 3.5_f32), Pos2::new(c.x + 5.0_f32, c.y - 3.2_f32)],
+                Stroke::new(2.0_f32, Color32::from_rgb(16, 24, 20)),
+            );
+        }
+        IconKind::Play => {
+            let play_bg = Rect::from_center_size(c, Vec2::new(size, size * 0.72_f32));
+            p.rect_filled(play_bg, CornerRadius::same(5), color);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - 2.8_f32, c.y - 4.2_f32),
+                    Pos2::new(c.x - 2.8_f32, c.y + 4.2_f32),
+                    Pos2::new(c.x + 4.2_f32, c.y),
+                ],
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
+        }
+        IconKind::Power => {
+            p.circle_stroke(Pos2::new(c.x, c.y + 1.0_f32), r * 0.65_f32, Stroke::new(1.8_f32, color));
+            p.line_segment(
+                [Pos2::new(c.x, c.y - r * 0.82_f32), Pos2::new(c.x, c.y + 0.5_f32)],
+                Stroke::new(2.0_f32, color),
+            );
+        }
+        IconKind::Calc => {
+            p.rect_filled(badge, CornerRadius::same(6), color);
+            p.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "=",
+                egui::FontId::proportional(14.0_f32),
+                Color32::from_rgb(16, 22, 32),
+            );
+        }
+        IconKind::Kick => {
+            p.rect_filled(badge, CornerRadius::same(6), color);
+            p.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "K",
+                egui::FontId::proportional(13.0_f32),
+                Color32::from_rgb(12, 24, 18),
+            );
+        }
+        IconKind::Web => {
+            p.circle_stroke(c, r * 0.78_f32, Stroke::new(1.7_f32, color));
+            p.line_segment(
+                [Pos2::new(c.x - r * 0.75_f32, c.y), Pos2::new(c.x + r * 0.75_f32, c.y)],
+                Stroke::new(1.3_f32, color),
+            );
+            p.line_segment(
+                [Pos2::new(c.x, c.y - r * 0.75_f32), Pos2::new(c.x, c.y + r * 0.75_f32)],
+                Stroke::new(1.3_f32, color),
+            );
+        }
+        IconKind::Clip => {
+            p.rect_stroke(
+                badge.shrink(3.5_f32),
+                CornerRadius::same(4),
+                Stroke::new(1.6_f32, color),
+                StrokeKind::Inside,
+            );
+            p.line_segment(
+                [Pos2::new(c.x - 4.0_f32, c.y - 1.5_f32), Pos2::new(c.x + 4.0_f32, c.y - 1.5_f32)],
+                Stroke::new(1.4_f32, color),
+            );
+            p.line_segment(
+                [Pos2::new(c.x - 4.0_f32, c.y + 2.5_f32), Pos2::new(c.x + 2.0_f32, c.y + 2.5_f32)],
+                Stroke::new(1.4_f32, color),
+            );
+        }
+        IconKind::App => {
+            p.rect_filled(badge.shrink(1.0_f32), CornerRadius::same(7), color);
+            p.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "A",
+                egui::FontId::proportional(12.0_f32),
+                Color32::from_rgb(16, 22, 32),
+            );
+        }
+        IconKind::Sys => {
+            p.rect_filled(badge.shrink(1.5_f32), CornerRadius::same(6), Color32::from_rgb(48, 58, 76));
+            p.circle_stroke(c, 4.2_f32, Stroke::new(1.6_f32, color));
+        }
+        IconKind::Quit => {
+            p.rect_filled(badge.shrink(1.5_f32), CornerRadius::same(6), color);
+            p.line_segment(
+                [Pos2::new(c.x - 4.0_f32, c.y - 4.0_f32), Pos2::new(c.x + 4.0_f32, c.y + 4.0_f32)],
+                Stroke::new(1.9_f32, Color32::WHITE),
+            );
+            p.line_segment(
+                [Pos2::new(c.x + 4.0_f32, c.y - 4.0_f32), Pos2::new(c.x - 4.0_f32, c.y + 4.0_f32)],
+                Stroke::new(1.9_f32, Color32::WHITE),
+            );
+        }
     }
 }
 
@@ -851,7 +1346,7 @@ fn main() -> eframe::Result<()> {
             .with_resizable(false)
             .with_taskbar(false)
             .with_transparent(false)
-            .with_inner_size([WIN_W, 250.0_f32]),
+            .with_inner_size([WIN_W, 286.0_f32]),
         ..Default::default()
     };
 

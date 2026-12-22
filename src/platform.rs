@@ -1,5 +1,20 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Arc;
+
+// Hotkey modes: 0 = Alt+Enter (default), 1 = Alt+Space, 2 = Ctrl+Space
+pub const HK_ALT_ENTER: u8 = 0;
+pub const HK_ALT_SPACE: u8 = 1;
+pub const HK_CTRL_SPACE: u8 = 2;
+
+pub fn hotkey_label(mode: u8) -> &'static str {
+    match mode {
+        HK_ALT_SPACE => "Alt+Space",
+        HK_CTRL_SPACE => "Ctrl+Space",
+        _ => "Alt+Enter",
+    }
+}
 
 #[derive(Clone)]
 pub struct IndexedApp {
@@ -30,6 +45,42 @@ fn to_wide_null(s: &str) -> Vec<u16> {
         .chain(std::iter::once(0))
         .collect()
 }
+
+/// Applies native Windows 11 rounded corners (DWMWCP_ROUND = 2) to the FlowRS window.
+#[cfg(windows)]
+pub fn apply_rounded_corners(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut core::ffi::c_void,
+            dw_attribute: u32,
+            pv_attribute: *const core::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+
+    unsafe {
+        let wtitle = to_wide_null(title);
+        let hwnd = FindWindowW(std::ptr::null(), wtitle.as_ptr());
+        if !hwnd.is_null() {
+            let pref: u32 = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd as *mut core::ffi::c_void,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_rounded_corners(_title: &str) {}
 
 #[cfg(windows)]
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -216,27 +267,57 @@ pub fn run_system_cmd(cmd: &str) {
 #[cfg(not(windows))]
 pub fn run_system_cmd(_cmd: &str) {}
 
+/// Background thread listening for global hotkey; supports instant live switching.
 #[cfg(windows)]
-pub fn spawn_global_hotkey(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    use std::sync::atomic::Ordering;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, VK_SPACE};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+pub fn spawn_global_hotkey(
+    ctx: egui::Context,
+    flag: Arc<AtomicBool>,
+    hotkey_mode: Arc<AtomicU8>,
+) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, VK_RETURN, VK_SPACE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY,
+    };
+
+    fn register(mode: u8) -> bool {
+        unsafe {
+            let (mods, vk) = match mode {
+                HK_ALT_SPACE => (MOD_ALT, VK_SPACE as u32),
+                HK_CTRL_SPACE => (MOD_CONTROL, VK_SPACE as u32),
+                _ => (MOD_ALT, VK_RETURN as u32),
+            };
+            RegisterHotKey(std::ptr::null_mut(), 1, mods, vk) != 0
+        }
+    }
 
     std::thread::spawn(move || unsafe {
-        const HOTKEY_ID: i32 = 1;
-        if RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, MOD_ALT, VK_SPACE as u32) == 0 {
-            return;
-        }
+        let mut current = hotkey_mode.load(Ordering::SeqCst);
+        let _ = register(current);
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID as usize {
-                flag.store(true, Ordering::SeqCst);
-                ctx.request_repaint();
+        loop {
+            let desired = hotkey_mode.load(Ordering::SeqCst);
+            if desired != current {
+                UnregisterHotKey(std::ptr::null_mut(), 1);
+                current = desired;
+                let _ = register(current);
             }
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_HOTKEY && msg.wParam == 1 {
+                    flag.store(true, Ordering::SeqCst);
+                    ctx.request_repaint();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
     });
 }
 
 #[cfg(not(windows))]
-pub fn spawn_global_hotkey(_ctx: egui::Context, _flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+pub fn spawn_global_hotkey(
+    _ctx: egui::Context,
+    _flag: Arc<AtomicBool>,
+    _hotkey_mode: Arc<AtomicU8>,
+) {
+}
