@@ -178,6 +178,7 @@ impl FlowApp {
         self.last_win_size = Vec2::ZERO;
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+        platform::bring_to_front("FlowRS");
         platform::apply_rounded_corners("FlowRS");
     }
 

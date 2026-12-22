@@ -267,7 +267,27 @@ pub fn run_system_cmd(cmd: &str) {
 #[cfg(not(windows))]
 pub fn run_system_cmd(_cmd: &str) {}
 
-/// Background thread listening for global hotkey; supports instant live switching.
+#[cfg(windows)]
+pub fn bring_to_front(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+    unsafe {
+        let wtitle = to_wide_null(title);
+        let hwnd = FindWindowW(std::ptr::null(), wtitle.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn bring_to_front(_title: &str) {}
+
+/// Background thread listening for global hotkey with GetAsyncKeyState edge detection
+/// so Alt+Enter, Alt+Space, and Ctrl+Space work reliably even if RegisterHotKey is busy.
 #[cfg(windows)]
 pub fn spawn_global_hotkey(
     ctx: egui::Context,
@@ -275,41 +295,30 @@ pub fn spawn_global_hotkey(
     hotkey_mode: Arc<AtomicU8>,
 ) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, VK_RETURN, VK_SPACE,
+        GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_RETURN, VK_SPACE,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY,
-    };
-
-    fn register(mode: u8) -> bool {
-        unsafe {
-            let (mods, vk) = match mode {
-                HK_ALT_SPACE => (MOD_ALT, VK_SPACE as u32),
-                HK_CTRL_SPACE => (MOD_CONTROL, VK_SPACE as u32),
-                _ => (MOD_ALT, VK_RETURN as u32),
-            };
-            RegisterHotKey(std::ptr::null_mut(), 1, mods, vk) != 0
-        }
-    }
 
     std::thread::spawn(move || unsafe {
-        let mut current = hotkey_mode.load(Ordering::SeqCst);
-        let _ = register(current);
-        let mut msg: MSG = std::mem::zeroed();
+        let mut was_down = false;
         loop {
-            let desired = hotkey_mode.load(Ordering::SeqCst);
-            if desired != current {
-                UnregisterHotKey(std::ptr::null_mut(), 1);
-                current = desired;
-                let _ = register(current);
+            let mode = hotkey_mode.load(Ordering::SeqCst);
+            let alt = (GetAsyncKeyState(VK_MENU as i32) as u16 & 0x8000) != 0;
+            let ctrl = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let enter = (GetAsyncKeyState(VK_RETURN as i32) as u16 & 0x8000) != 0;
+            let space = (GetAsyncKeyState(VK_SPACE as i32) as u16 & 0x8000) != 0;
+
+            let combo_down = match mode {
+                HK_ALT_SPACE => alt && space,
+                HK_CTRL_SPACE => ctrl && space,
+                _ => alt && enter,
+            };
+
+            if combo_down && !was_down {
+                flag.store(true, Ordering::SeqCst);
+                ctx.request_repaint();
             }
-            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_HOTKEY && msg.wParam == 1 {
-                    flag.store(true, Ordering::SeqCst);
-                    ctx.request_repaint();
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            was_down = combo_down;
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
     });
 }
