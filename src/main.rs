@@ -36,7 +36,7 @@ const WIN_W: f32 = 620.0_f32;
 const HEADER_H: f32 = 58.0_f32;
 const ROW_H: f32 = 52.0_f32;
 const FOOTER_H: f32 = 36.0_f32;
-const SETTINGS_H: f32 = 318.0_f32;
+const SETTINGS_H: f32 = 368.0_f32;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -63,7 +63,9 @@ enum IconKind {
 enum Action {
     LaunchApp(std::path::PathBuf),
     CopyText(String),
+    CopyDynamic(&'static str),
     OpenUrl(String),
+    WingetInstall(String),
     SysCmd(&'static str),
     KillProc(u32, String),
     AddNotchTodo(String),
@@ -81,6 +83,7 @@ struct ResultItem {
     hint: String,
     bar_frac: Option<f32>,
     action: Action,
+    hide_key: Option<String>,
 }
 
 struct FlowApp {
@@ -218,6 +221,7 @@ impl FlowApp {
                 hint: "ram".to_string(),
                 bar_frac: Some((self.ram_used_pct / 100.0_f32).clamp(0.0_f32, 1.0_f32)),
                 action: Action::SysCmd("taskmgr"),
+                hide_key: None,
             });
             if self.cfg.notch_sync_enabled {
                 items.push(ResultItem {
@@ -228,6 +232,7 @@ impl FlowApp {
                     hint: "todo".to_string(),
                     bar_frac: None,
                     action: Action::SysCmd("settings"),
+                    hide_key: None,
                 });
             }
             items.push(ResultItem {
@@ -238,6 +243,7 @@ impl FlowApp {
                 hint: "yt".to_string(),
                 bar_frac: None,
                 action: Action::OpenUrl("https://www.youtube.com".to_string()),
+                hide_key: None,
             });
             let next_startup = !self.startup_enabled;
             items.push(ResultItem {
@@ -255,6 +261,7 @@ impl FlowApp {
                 hint: "Toggle".to_string(),
                 bar_frac: None,
                 action: Action::SetStartup(next_startup),
+                hide_key: None,
             });
             return items;
         }
@@ -302,6 +309,7 @@ impl FlowApp {
                     hint: "End Task".to_string(),
                     bar_frac: Some((mem as f32 / top_mem).clamp(0.08_f32, 1.0_f32)),
                     action: Action::KillProc(pid, name),
+                    hide_key: None,
                 });
             }
             return items;
@@ -319,6 +327,7 @@ impl FlowApp {
                         hint: "Save".to_string(),
                         bar_frac: None,
                         action: Action::AddNotchTodo(rest.to_string()),
+                        hide_key: None,
                     });
                     items.push(ResultItem {
                         icon: IconKind::Clip,
@@ -328,6 +337,7 @@ impl FlowApp {
                         hint: "Save".to_string(),
                         bar_frac: None,
                         action: Action::AddNotchNote(rest.to_string()),
+                        hide_key: None,
                     });
                 }
             }
@@ -341,6 +351,7 @@ impl FlowApp {
                         hint: "Save".to_string(),
                         bar_frac: None,
                         action: Action::AddNotchNote(rest.to_string()),
+                        hide_key: None,
                     });
                 }
             }
@@ -355,6 +366,7 @@ impl FlowApp {
                         hint: String::new(),
                         bar_frac: None,
                         action: Action::CopyText(String::new()),
+                        hide_key: None,
                     });
                 } else {
                     for c in clips {
@@ -367,6 +379,7 @@ impl FlowApp {
                             hint: "Copy".to_string(),
                             bar_frac: None,
                             action: Action::CopyText(c),
+                            hide_key: None,
                         });
                     }
                 }
@@ -394,6 +407,7 @@ impl FlowApp {
                 hint: "Apply".to_string(),
                 bar_frac: None,
                 action: Action::SetStartup(enable),
+                hide_key: None,
             });
             return items;
         }
@@ -408,6 +422,7 @@ impl FlowApp {
                 hint: "Copy".to_string(),
                 bar_frac: None,
                 action: Action::CopyText(res.raw),
+                hide_key: None,
             });
         }
 
@@ -425,48 +440,155 @@ impl FlowApp {
                     "https://www.youtube.com/results?search_query={}",
                     encoded
                 )),
+                hide_key: None,
             });
         }
-        if let Some(rest) = low.strip_prefix("kick ").map(|_| q[5..].trim()) {
-            let slug = rest.replace(' ', "");
-            items.push(ResultItem {
-                icon: IconKind::Kick,
-                icon_color: ACCENT_GREEN,
-                title: format!("Kick: {}", slug),
-                subtitle: format!("Open kick.com/{}", slug),
-                hint: "Watch".to_string(),
-                bar_frac: None,
-                action: Action::OpenUrl(format!("https://kick.com/{}", slug)),
-            });
+        let kick_arg = if low.starts_with("kick ") {
+            Some(q[5..].trim())
+        } else if low.starts_with("k ") {
+            Some(q[2..].trim())
+        } else {
+            None
+        };
+        if let Some(rest) = kick_arg {
+            if !rest.is_empty() {
+                let encoded = url_encode(rest);
+                items.push(ResultItem {
+                    icon: IconKind::Kick,
+                    icon_color: ACCENT_GREEN,
+                    title: format!("Search Kick: {}", rest),
+                    subtitle: "Search livestreams & categories on Kick".to_string(),
+                    hint: "Search".to_string(),
+                    bar_frac: None,
+                    action: Action::OpenUrl(format!("https://kick.com/search?query={}", encoded)),
+                    hide_key: None,
+                });
+                let slug = rest.replace(' ', "");
+                items.push(ResultItem {
+                    icon: IconKind::Kick,
+                    icon_color: ACCENT_GREEN,
+                    title: format!("Kick Channel: {}", slug),
+                    subtitle: format!("Open kick.com/{} directly", slug),
+                    hint: "Watch".to_string(),
+                    bar_frac: None,
+                    action: Action::OpenUrl(format!("https://kick.com/{}", slug)),
+                    hide_key: None,
+                });
+            }
         }
 
-        // 7) Fuzzy Start Menu app matches
+        // 6b) Text Snippets: `sn` or `sn <filter>`
+        if low == "sn" || low.starts_with("sn ") {
+            let filter = if low.len() > 3 { low[3..].trim() } else { "" };
+            for (alias, label, kind) in [
+                ("date", "Local Date (YYYY-MM-DD)", "date"),
+                ("time", "Local Time (HH:MM:SS)", "time"),
+                ("ts", "Unix Timestamp", "ts"),
+            ] {
+                if filter.is_empty() || alias.contains(filter) || label.to_lowercase().contains(filter) {
+                    items.push(ResultItem {
+                        icon: IconKind::Clip,
+                        icon_color: ACCENT_GREEN,
+                        title: format!("Snippet: {}", alias),
+                        subtitle: label.to_string(),
+                        hint: "Copy".to_string(),
+                        bar_frac: None,
+                        action: Action::CopyDynamic(kind),
+                        hide_key: None,
+                    });
+                }
+            }
+            for sn in &self.cfg.snippets {
+                if filter.is_empty()
+                    || sn.alias.contains(filter)
+                    || sn.label.to_lowercase().contains(filter)
+                {
+                    items.push(ResultItem {
+                        icon: IconKind::Clip,
+                        icon_color: ACCENT_SKY,
+                        title: format!("Snippet: {}", sn.alias),
+                        subtitle: sn.label.clone(),
+                        hint: "Copy".to_string(),
+                        bar_frac: None,
+                        action: Action::CopyText(sn.text.clone()),
+                        hide_key: None,
+                    });
+                }
+            }
+            return items;
+        }
+
+        // 6c) Winget quick-install: `wg <package>`
+        if let Some(pkg) = low.strip_prefix("wg ").map(|_| q[3..].trim()) {
+            if !pkg.is_empty() {
+                items.push(ResultItem {
+                    icon: IconKind::Sys,
+                    icon_color: ACCENT_BLUE,
+                    title: format!("Install "{}" via Winget", pkg),
+                    subtitle: "Runs winget install in a terminal window".to_string(),
+                    hint: "Install".to_string(),
+                    bar_frac: None,
+                    action: Action::WingetInstall(pkg.to_string()),
+                    hide_key: None,
+                });
+            }
+        }
+
+        // 6d) Custom Quicklinks & Folder Aliases (`gh <q>`, `wiki <q>`, `dl`, `doc`, `desk`)
+        let (first_word, rest_arg) = match q.split_once(' ') {
+            Some((a, b)) => (a.to_lowercase(), b.trim()),
+            None => (low.clone(), ""),
+        };
+        for ql in &self.cfg.quicklinks {
+            if ql.alias == first_word {
+                let is_search = ql.target.contains("%s") || ql.target.contains("{query}");
+                let target = if is_search {
+                    ql.target
+                        .replace("%s", &url_encode(rest_arg))
+                        .replace("{query}", &url_encode(rest_arg))
+                } else {
+                    platform::expand_env_path(&ql.target)
+                };
+                items.push(ResultItem {
+                    icon: IconKind::Web,
+                    icon_color: ACCENT_SKY,
+                    title: if !rest_arg.is_empty() {
+                        format!("{}: {}", ql.label, rest_arg)
+                    } else {
+                        ql.label.clone()
+                    },
+                    subtitle: format!("Quicklink ({})", ql.alias),
+                    hint: "Open".to_string(),
+                    bar_frac: None,
+                    action: Action::OpenUrl(target),
+                    hide_key: None,
+                });
+            }
+        }
+
+        // 7) Fuzzy Start Menu app matches (with hidden-app blacklist)
         let mut matched: Vec<(i32, &platform::IndexedApp)> = self
             .apps
             .iter()
             .filter_map(|app| {
                 let nl = app.name.to_lowercase();
-                if nl == low {
-                    Some((0, app))
-                } else if nl.starts_with(&low) {
-                    Some((1, app))
-                } else if nl.contains(&low) {
-                    Some((2, app))
-                } else {
-                    None
+                if self.cfg.hidden_apps.contains(&nl) {
+                    return None;
                 }
+                fuzzy_score(&low, &nl).map(|score| (score, app))
             })
             .collect();
-        matched.sort_by_key(|(rank, _)| *rank);
+        matched.sort_by_key(|(score, _)| -*score);
         for (_, app) in matched.into_iter().take(4) {
             items.push(ResultItem {
                 icon: IconKind::App,
                 icon_color: ACCENT_SKY,
                 title: app.name.clone(),
-                subtitle: "Application".to_string(),
+                subtitle: "Application  •  Del to hide".to_string(),
                 hint: "Open".to_string(),
                 bar_frac: None,
                 action: Action::LaunchApp(app.path.clone()),
+                hide_key: Some(app.name.to_lowercase()),
             });
         }
 
@@ -489,6 +611,7 @@ impl FlowApp {
                     hint: "Run".to_string(),
                     bar_frac: None,
                     action: Action::SysCmd(cmd),
+                    hide_key: None,
                 });
             }
         }
@@ -501,6 +624,7 @@ impl FlowApp {
                 hint: "Exit".to_string(),
                 bar_frac: None,
                 action: Action::Quit,
+                hide_key: None,
             });
         }
 
@@ -514,6 +638,7 @@ impl FlowApp {
                 hint: "Open".to_string(),
                 bar_frac: None,
                 action: Action::OpenUrl(q.to_string()),
+                hide_key: None,
             });
         } else if items.is_empty() || low.starts_with("g ") {
             let term = low.strip_prefix("g ").map(|_| q[2..].trim()).unwrap_or(q);
@@ -528,6 +653,7 @@ impl FlowApp {
                     "https://www.google.com/search?q={}",
                     url_encode(term)
                 )),
+                hide_key: None,
             });
         }
 
@@ -548,6 +674,26 @@ impl FlowApp {
                     }
                     self.set_status("Copied to clipboard");
                 }
+                self.hide(ctx);
+            }
+            Action::CopyDynamic(kind) => {
+                let text = match kind {
+                    "ts" => std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs().to_string())
+                        .unwrap_or_default(),
+                    other => platform::local_date_time(other),
+                };
+                if !text.is_empty() {
+                    if let Ok(mut cb) = Clipboard::new() {
+                        let _ = cb.set_text(text.clone());
+                    }
+                    self.set_status(format!("Copied {}", text));
+                }
+                self.hide(ctx);
+            }
+            Action::WingetInstall(pkg) => {
+                platform::run_winget_install(&pkg);
                 self.hide(ctx);
             }
             Action::OpenUrl(url) => {
@@ -750,6 +896,45 @@ impl FlowApp {
                         }
                     });
                 });
+
+                ui.add_space(8.0_f32);
+                // Row 5: Quicklinks/Snippets JSON + Hidden Apps restore
+                settings_row(ui, "Quicklinks & Snippets", |ui| {
+                    ui.horizontal(|ui| {
+                        let hidden_n = self.cfg.hidden_apps.len();
+                        let restore = egui::Button::new(
+                            RichText::new(format!("Restore ({})", hidden_n))
+                                .size(11.0_f32)
+                                .color(if hidden_n > 0 { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        )
+                        .fill(PILL_BG)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(82.0_f32, 28.0_f32))
+                        .stroke(Stroke::NONE);
+                        if ui.add(restore).clicked() && hidden_n > 0 {
+                            self.cfg.hidden_apps.clear();
+                            config::save(&self.cfg);
+                            self.set_status("Hidden apps restored");
+                        }
+
+                        let edit_cfg = egui::Button::new(
+                            RichText::new("Edit JSON")
+                                .size(11.0_f32)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .fill(PILL_BG)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(76.0_f32, 28.0_f32))
+                        .stroke(Stroke::NONE);
+                        if ui.add(edit_cfg).clicked() {
+                            config::save(&self.cfg);
+                            if let Some(p) = config::config_path() {
+                                platform::edit_file_in_notepad(&p);
+                                self.set_status("Opened config.json in Notepad");
+                            }
+                        }
+                    });
+                });
             });
 
         ui.add_space(14.0_f32);
@@ -761,7 +946,7 @@ impl FlowApp {
                     let info = if !self.status_msg.is_empty() {
                         self.status_msg.clone()
                     } else {
-                        "Saved locally  •  Zero telemetry  •  FlowRS v0.2.2".to_string()
+                        "Saved locally  •  Zero telemetry  •  FlowRS v0.3".to_string()
                     };
                     ui.label(RichText::new(info).size(10.8_f32).color(TEXT_MUTED));
                 });
@@ -851,6 +1036,17 @@ impl eframe::App for FlowApp {
                 .ignore_enter_until
                 .map(|t| Instant::now() >= t)
                 .unwrap_or(true);
+            if ctx.input(|i| i.key_pressed(Key::Delete)) {
+                if let Some(item) = results.get(self.selected) {
+                    if let Some(key) = item.hide_key.clone() {
+                        if !self.cfg.hidden_apps.contains(&key) {
+                            self.cfg.hidden_apps.push(key);
+                            config::save(&self.cfg);
+                            self.set_status(format!("Hidden "{}" (restore in Settings)", item.title));
+                        }
+                    }
+                }
+            }
             if enter_allowed && ctx.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.alt) {
                 if let Some(item) = results.get(self.selected) {
                     pending_action = Some(item.action.clone());
@@ -904,7 +1100,7 @@ impl eframe::App for FlowApp {
                             .frame(false)
                             .font(egui::FontId::proportional(19.0_f32))
                             .hint_text(
-                                RichText::new("Search apps, ram, todo, math, yt...")
+                                RichText::new("Search apps, sn, wg, gh, dl, #hex, ram...")
                                     .color(TEXT_MUTED),
                             );
                         let resp = ui.add(edit);
@@ -1334,6 +1530,46 @@ fn draw_result_icon(p: &egui::Painter, c: Pos2, size: f32, kind: IconKind, color
                 Stroke::new(1.9_f32, Color32::WHITE),
             );
         }
+    }
+}
+
+fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
+    if query.is_empty() {
+        return None;
+    }
+    if candidate == query {
+        return Some(1000);
+    }
+    if candidate.starts_with(query) {
+        return Some(800 - (candidate.len() as i32 - query.len() as i32));
+    }
+    if let Some(pos) = candidate.find(query) {
+        return Some(600 - pos as i32 * 2);
+    }
+    // Subsequence fuzzy match (e.g. "vsc" -> "visual studio code")
+    let mut qi = query.chars().peekable();
+    let mut score = 0i32;
+    let mut prev_match = false;
+    let mut prev_ch = ' ';
+    for ch in candidate.chars() {
+        if let Some(&qc) = qi.peek() {
+            if ch == qc {
+                score += if prev_match { 25 } else { 10 };
+                if prev_ch == ' ' || prev_ch == '-' || prev_ch == '_' {
+                    score += 18;
+                }
+                prev_match = true;
+                qi.next();
+            } else {
+                prev_match = false;
+            }
+        }
+        prev_ch = ch;
+    }
+    if qi.peek().is_none() {
+        Some(score.max(1) - candidate.len() as i32)
+    } else {
+        None
     }
 }
 

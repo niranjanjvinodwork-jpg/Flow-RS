@@ -386,3 +386,68 @@ pub fn spawn_global_hotkey(
     _hotkey_mode: Arc<AtomicU8>,
 ) {
 }
+
+pub fn expand_env_path(raw: &str) -> String {
+    let mut out = raw.to_string();
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        out = out.replace("%USERPROFILE%", &profile);
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        out = out.replace("%APPDATA%", &appdata);
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        out = out.replace("%LOCALAPPDATA%", &local);
+    }
+    out
+}
+
+#[cfg(windows)]
+pub fn run_winget_install(pkg: &str) {
+    let safe = pkg.replace('"', "").replace('\'', "").trim().to_string();
+    if safe.is_empty() {
+        return;
+    }
+    let _ = Command::new("cmd")
+        .args([
+            "/C",
+            "start",
+            "Winget Install",
+            "cmd",
+            "/K",
+            &format!("winget install --query \"{}\"", safe),
+        ])
+        .spawn();
+}
+
+#[cfg(not(windows))]
+pub fn run_winget_install(_pkg: &str) {}
+
+#[cfg(windows)]
+pub fn local_date_time(kind: &str) -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let fmt = match kind {
+        "time" => "HH:mm:ss",
+        _ => "yyyy-MM-dd",
+    };
+    Command::new("powershell")
+        .args(["-NoProfile", "-Command", &format!("Get-Date -Format '{}'", fmt)])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+pub fn local_date_time(_kind: &str) -> String {
+    String::new()
+}
+
+#[cfg(windows)]
+pub fn edit_file_in_notepad(path: &std::path::Path) {
+    let _ = Command::new("notepad.exe").arg(path).spawn();
+}
+
+#[cfg(not(windows))]
+pub fn edit_file_in_notepad(_path: &std::path::Path) {}
