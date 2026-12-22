@@ -111,6 +111,7 @@ struct FlowApp {
     hotkey_mode: Arc<AtomicU8>,
     hotkey_started: bool,
     ignore_enter_until: Option<Instant>,
+    last_hover_pos: Option<Pos2>,
 }
 
 impl FlowApp {
@@ -159,6 +160,7 @@ impl FlowApp {
             hotkey_mode: Arc::new(AtomicU8::new(hk_mode)),
             hotkey_started: false,
             ignore_enter_until: None,
+            last_hover_pos: None,
         }
     }
 
@@ -958,7 +960,7 @@ impl FlowApp {
                     let info = if !self.status_msg.is_empty() {
                         self.status_msg.clone()
                     } else {
-                        "Saved locally  •  Zero telemetry  •  FlowRS v0.3.3".to_string()
+                        "Saved locally  •  Deep Sleep Idle  •  FlowRS v0.3.4".to_string()
                     };
                     ui.label(RichText::new(info).size(10.8_f32).color(TEXT_MUTED));
                 });
@@ -1002,8 +1004,9 @@ impl eframe::App for FlowApp {
             _ => {}
         }
 
+        // True deep sleep when hidden: 0 repaints/sec until hotkey wakes the window
         if !self.visible {
-            ctx.request_repaint_after(Duration::from_millis(200));
+            self.last_hover_pos = None;
             return;
         }
 
@@ -1321,20 +1324,27 @@ impl eframe::App for FlowApp {
                     });
                 });
 
-            if any_hover {
+            // Only repaint the hover wave when the pointer actually moves (0% CPU when resting)
+            if any_hover && hover_pos != self.last_hover_pos {
                 ctx.request_repaint();
             }
+            self.last_hover_pos = hover_pos;
         });
 
         if let Some(action) = pending_action {
             self.execute(action, ctx);
         }
 
-        ctx.request_repaint_after(Duration::from_millis(if self.query.trim() == "ram" {
-            900
-        } else {
-            250
-        }));
+        // Sleep completely when idle; only wake for live RAM view or status toast expiry
+        let qtrim = self.query.trim();
+        if qtrim == "ram" || qtrim.starts_with("kill") {
+            ctx.request_repaint_after(Duration::from_millis(1500));
+        } else if let Some(until) = self.status_until {
+            let rem = until.saturating_duration_since(Instant::now());
+            if !rem.is_zero() {
+                ctx.request_repaint_after(rem);
+            }
+        }
     }
 }
 

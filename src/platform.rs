@@ -431,7 +431,7 @@ pub fn spawn_global_hotkey(
                 ctx.request_repaint();
             }
             was_down = combo_down;
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(45));
         }
     });
 }
