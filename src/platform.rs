@@ -1,0 +1,242 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone)]
+pub struct IndexedApp {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[cfg(windows)]
+pub fn screen_size() -> (f32, f32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    unsafe {
+        let w = GetSystemMetrics(SM_CXSCREEN).max(800) as f32;
+        let h = GetSystemMetrics(SM_CYSCREEN).max(600) as f32;
+        (w, h)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn screen_size() -> (f32, f32) {
+    (1920.0_f32, 1080.0_f32)
+}
+
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(windows)]
+const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
+const RUN_VALUE: &str = "FlowRS";
+
+#[cfg(windows)]
+pub fn is_startup_enabled() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        let subkey = to_wide_null(RUN_SUBKEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+            return false;
+        }
+        let val_name = to_wide_null(RUN_VALUE);
+        let mut val_type: u32 = 0;
+        let mut data_len: u32 = 0;
+        let q = RegQueryValueExW(
+            key,
+            val_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut val_type,
+            std::ptr::null_mut(),
+            &mut data_len,
+        );
+        RegCloseKey(key);
+        q == 0 && data_len > 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_startup_enabled() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn set_startup_enabled(enable: bool) -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_SZ,
+    };
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        let subkey = to_wide_null(RUN_SUBKEY);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut key) != 0 {
+            return false;
+        }
+        let val_name = to_wide_null(RUN_VALUE);
+        let ok = if enable {
+            let exe = match std::env::current_exe() {
+                Ok(path) => format!("\"{}\"", path.display()),
+                Err(_) => {
+                    RegCloseKey(key);
+                    return false;
+                }
+            };
+            let wide = to_wide_null(&exe);
+            let byte_len = (wide.len() * 2) as u32;
+            RegSetValueExW(
+                key,
+                val_name.as_ptr(),
+                0,
+                REG_SZ,
+                wide.as_ptr() as *const u8,
+                byte_len,
+            ) == 0
+        } else {
+            let status = RegDeleteValueW(key, val_name.as_ptr());
+            status == 0 || status == 2
+        };
+        RegCloseKey(key);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_startup_enabled(_enable: bool) -> bool {
+    false
+}
+
+pub fn index_start_menu_apps() -> Vec<IndexedApp> {
+    let mut apps = Vec::new();
+    let mut roots = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(appdata).join("Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(progdata) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(progdata).join("Microsoft\Windows\Start Menu\Programs"));
+    }
+    for root in roots {
+        scan_dir(&root, 0, &mut apps);
+    }
+    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    apps
+}
+
+fn scan_dir(dir: &Path, depth: usize, out: &mut Vec<IndexedApp>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            scan_dir(&path, depth + 1, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("url") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    let low = stem.to_lowercase();
+                    if low.contains("uninstall") || low.contains("readme") || low.contains("help") {
+                        continue;
+                    }
+                    out.push(IndexedApp {
+                        name: stem.to_string(),
+                        path,
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn open_target(target: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", target])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+#[cfg(not(windows))]
+pub fn open_target(_target: &str) {}
+
+#[cfg(windows)]
+pub fn launch_path(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let p = path.to_string_lossy().to_string();
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", &p])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+#[cfg(not(windows))]
+pub fn launch_path(_path: &Path) {}
+
+#[cfg(windows)]
+pub fn run_system_cmd(cmd: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = match cmd {
+        "calc" => Command::new("calc.exe").spawn(),
+        "taskmgr" => Command::new("taskmgr.exe").spawn(),
+        "explorer" => Command::new("explorer.exe").spawn(),
+        "term" => Command::new("cmd")
+            .args(["/C", "start", "", "wt.exe"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        "settings" => Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        "lock" => Command::new("rundll32.exe")
+            .args(["user32.dll,LockWorkStation"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        "sleep" => Command::new("rundll32.exe")
+            .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn(),
+        _ => return,
+    };
+}
+
+#[cfg(not(windows))]
+pub fn run_system_cmd(_cmd: &str) {}
+
+#[cfg(windows)]
+pub fn spawn_global_hotkey(ctx: egui::Context, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, VK_SPACE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+    std::thread::spawn(move || unsafe {
+        const HOTKEY_ID: i32 = 1;
+        if RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, MOD_ALT, VK_SPACE as u32) == 0 {
+            return;
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID as usize {
+                flag.store(true, Ordering::SeqCst);
+                ctx.request_repaint();
+            }
+        }
+        UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
+    });
+}
+
+#[cfg(not(windows))]
+pub fn spawn_global_hotkey(_ctx: egui::Context, _flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
