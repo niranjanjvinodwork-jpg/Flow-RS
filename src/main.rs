@@ -346,7 +346,7 @@ impl FlowApp {
                     "Turn Start with Windows {}",
                     if enable { "ON" } else { "OFF" }
                 ),
-                subtitle: "Updates HKCU\...\Run\FlowRS (no admin needed)".to_string(),
+                subtitle: r"Updates HKCU\...\Run\FlowRS (no admin needed)".to_string(),
                 hint: "Apply".to_string(),
                 bar_frac: None,
                 action: Action::SetStartup(enable),
@@ -476,7 +476,7 @@ impl FlowApp {
             items.push(ResultItem {
                 badge: "WEB".to_string(),
                 badge_color: ACCENT_BLUE,
-                title: format!("Search Google for "{}"", term),
+                title: format!("Search Google for \"{}\"", term),
                 subtitle: "Open in default browser".to_string(),
                 hint: "Search".to_string(),
                 bar_frac: None,

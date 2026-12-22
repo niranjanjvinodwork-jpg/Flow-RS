@@ -117,10 +117,10 @@ pub fn index_start_menu_apps() -> Vec<IndexedApp> {
     let mut apps = Vec::new();
     let mut roots = Vec::new();
     if let Ok(appdata) = std::env::var("APPDATA") {
-        roots.push(PathBuf::from(appdata).join("Microsoft\Windows\Start Menu\Programs"));
+        roots.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
     if let Ok(progdata) = std::env::var("ProgramData") {
-        roots.push(PathBuf::from(progdata).join("Microsoft\Windows\Start Menu\Programs"));
+        roots.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
     for root in roots {
         scan_dir(&root, 0, &mut apps);

@@ -58,8 +58,7 @@ pub fn add_note(text: &str) -> bool {
         let next = if existing.trim().is_empty() {
             text.to_string()
         } else {
-            format!("{}
-• {}", existing.trim_end(), text)
+            format!("{}\n• {}", existing.trim_end(), text)
         };
         obj.insert("notes".to_string(), json!(next));
     }
@@ -111,8 +110,7 @@ pub fn mask_preview(s: &str) -> String {
         let dots = "•".repeat(t.len().clamp(4, 12));
         format!("{} (masked — Enter to copy)", dots)
     } else {
-        let clean = s.replace('
-', " ");
+        let clean = s.replace('\n', " ");
         if clean.chars().count() > 54 {
             format!("{}…", clean.chars().take(54).collect::<String>())
         } else {
