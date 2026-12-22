@@ -329,12 +329,11 @@ pub fn cache_own_hwnd(_title: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub fn is_window_visible(title: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
-    unsafe {
-        let hwnd = resolve_own_hwnd(title);
-        !hwnd.is_null() && IsWindowVisible(hwnd) != 0
-    }
+static IS_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[cfg(windows)]
+pub fn is_window_visible(_title: &str) -> bool {
+    IS_SHOWN.load(Ordering::SeqCst)
 }
 
 #[cfg(not(windows))]
@@ -344,11 +343,16 @@ pub fn is_window_visible(_title: &str) -> bool {
 
 #[cfg(windows)]
 pub fn hide_window(title: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE,
+    };
     unsafe {
         let hwnd = resolve_own_hwnd(title);
         if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_HIDE);
+            // Park 1x1 off-screen instead of SW_HIDE so AMD OpenGL/winit stays
+            // in normal vsync/idle mode and does NOT spin a CPU core at 12.5%.
+            SetWindowPos(hwnd, HWND_BOTTOM, -10000, -10000, 1, 1, SWP_NOACTIVATE);
+            IS_SHOWN.store(false, Ordering::SeqCst);
             true
         } else {
             false
@@ -364,25 +368,22 @@ pub fn hide_window(_title: &str) -> bool {
 #[cfg(windows)]
 pub fn bring_to_front(title: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, SetForegroundWindow, SetWindowPos, ShowWindow,
-        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+        BringWindowToTop, GetSystemMetrics, SetForegroundWindow, SetWindowPos,
+        HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_SHOWWINDOW,
     };
     unsafe {
         let hwnd = resolve_own_hwnd(title);
         if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_SHOW);
-            ShowWindow(hwnd, SW_RESTORE);
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-            );
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(640);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(480);
+            let w = 620;
+            let h = 286;
+            let x = ((sw - w) / 2).max(0);
+            let y = (((sh - h) as f32) * 0.34).max(40.0) as i32;
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
             BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
+            IS_SHOWN.store(true, Ordering::SeqCst);
         }
     }
 }

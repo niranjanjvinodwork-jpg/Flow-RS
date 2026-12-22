@@ -960,7 +960,7 @@ impl FlowApp {
                     let info = if !self.status_msg.is_empty() {
                         self.status_msg.clone()
                     } else {
-                        "Saved locally  •  0% CPU Sleep  •  FlowRS v0.3.5".to_string()
+                        "Saved locally  •  0% CPU Sleep  •  FlowRS v0.3.6".to_string()
                     };
                     ui.label(RichText::new(info).size(10.8_f32).color(TEXT_MUTED));
                 });
